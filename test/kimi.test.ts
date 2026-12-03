@@ -11,6 +11,7 @@ describe("buildKimiConfig", () => {
   it("declares a single openai_legacy provider pointing at the gateway /v1", () => {
     expect(toml).toContain("[providers.clixad]");
     expect(toml).toContain('type = "openai_legacy"');
+    expect(toml).toContain('custom_headers = { "X-Clixad-Client" = "cli/kimi" }');
     expect(toml).toContain('base_url = "http://127.0.0.1:8787/v1"');
     expect(toml).toContain('api_key = "adg_deadbeef"');
   });

@@ -18,6 +18,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { CLIENT_HEADER } from "./client.ts";
 import type { CliConfig } from "./config.ts";
 
 /**
@@ -103,6 +104,8 @@ export function buildKimiConfig({ gatewayUrl, token, modelId }: KimiConfigInput)
     'type = "openai_legacy"',
     `base_url = ${toml(baseUrl)}`,
     `api_key = ${toml(token)}`,
+    // `clixad code` is the Clixad CLI too, and the requests say so.
+    `custom_headers = { ${toml(CLIENT_HEADER)} = "cli/kimi" }`,
     "",
     `[models.${toml(modelId)}]`,
     'provider = "clixad"',
