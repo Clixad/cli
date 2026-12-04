@@ -1013,6 +1013,8 @@ export class PaywallError extends Error {
      * or when none is on offer.
      */
     readonly rewardedAd: { credits: number; leftToday: number } | null = null,
+    /** Why this account has less free usage than others, in the gateway's words; null for nearly everybody. */
+    readonly freeNote: string | null = null,
   ) {
     super("Out of credits");
     this.name = "PaywallError";
@@ -1176,12 +1178,17 @@ function premiumLockedError(
  * says what this turn needs and what there is. Both figures grouped, since five
  * digits is where an ungrouped number starts being misread.
  */
-export function shortfallHeadline(err: { balance: number; estimatedCost: number }, model?: string): string {
+export function shortfallHeadline(
+  err: { balance: number; estimatedCost: number; freeNote?: string | null },
+  model?: string,
+): string {
   const n = (v: number) => Math.max(0, Math.round(v)).toLocaleString("en-US");
-  if (err.balance <= 0) return `Out of credits (this needs about ${n(err.estimatedCost)}).`;
+  const note = err.freeNote ? `\n  ${err.freeNote}` : "";
+  if (err.balance <= 0) return `Out of credits (this needs about ${n(err.estimatedCost)}).` + note;
   return (
     `Not enough credits for this turn${model ? ` on ${model}` : ""}: ` +
-    `it needs about ${n(err.estimatedCost)}, and the balance is ${n(err.balance)}.`
+    `it needs about ${n(err.estimatedCost)}, and the balance is ${n(err.balance)}.` +
+    note
   );
 }
 
@@ -1194,6 +1201,7 @@ interface PaywallBody {
   cheapest_pack_usd?: unknown;
   own_survey?: unknown;
   rewarded_ad?: unknown;
+  free_note?: unknown;
 }
 
 function paywallError(body: PaywallBody): PaywallError {
@@ -1207,6 +1215,7 @@ function paywallError(body: PaywallBody): PaywallError {
     ownSurveyOffer(body.own_survey),
     // The same shape, `{ credits, left_today }`, and the same defensive read.
     ownSurveyOffer(body.rewarded_ad),
+    typeof body.free_note === "string" && body.free_note ? safeDetail(body.free_note) : null,
   );
 }
 

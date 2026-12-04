@@ -103,6 +103,7 @@ describe("a gateway that cannot be reached", () => {
 describe("the first line of a refusal", () => {
   it("says 'out of credits' only when the wallet is empty", () => {
     expect(shortfallHeadline({ balance: 0, estimatedCost: 16_500 })).toBe("Out of credits (this needs about 16,500).");
+    expect(shortfallHeadline({ balance: 0, estimatedCost: 16_500, freeNote: "Why." })).toBe("Out of credits (this needs about 16,500).\n  Why.");
   });
 
   it("says what the turn needs and what there is when the wallet is short", () => {
