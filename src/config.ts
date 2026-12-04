@@ -220,6 +220,21 @@ const SUPERSEDED_DEFAULTS: Partial<Record<StringConfigKey, string[]>> = {
 };
 
 /**
+ * What a status line calls the gateway: "Clixad" for the one this CLI ships
+ * with, whose API address is not the public one (app.clixad.io), and the host
+ * for any other. A network error names the real host instead, because that is
+ * what somebody behind a firewall has to look for.
+ */
+export function gatewayName(url: string): string {
+  if (sameEndpoint(url, DEFAULTS.gatewayUrl)) return "Clixad";
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/**
  * The identity fields: what a login writes, and what a gateway issued.
  *
  * Exported because `logout` has to delete exactly this set and used to spell it

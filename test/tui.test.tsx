@@ -16,7 +16,7 @@ import { EventEmitter } from "node:events";
 // /earn opens a browser; a test must not spawn one.
 vi.mock("../src/browser.ts", () => ({ openBrowser: () => undefined }));
 import { App } from "../src/tui/app.tsx";
-import { matchCommands } from "../src/tui/commands.ts";
+import { COMMANDS, matchCommands } from "../src/tui/commands.ts";
 import { BANNER_TIPS, visibleLength, welcomeBanner } from "../src/banner.ts";
 import { VERSION_LABEL } from "../src/version.ts";
 import type { CliConfig } from "../src/config.ts";
@@ -160,6 +160,19 @@ describe("TUI", () => {
     const done = strip(lastFrame() ?? "");
     expect(done).toContain("❯ /models");
     expect(done).toContain("ask before edits"); // menu closed, status line back
+  });
+
+  it("reaches every command from a bare slash, scrolling past the rows it shows", async () => {
+    const { stdin, lastFrame } = render(<App client={stubClient()} config={config} wallet={wallet} />);
+    stdin.write("/");
+    await frameIn(lastFrame, { has: [`↑↓ choose (1/${COMMANDS.length})`, "❯ /help"] });
+    for (const [i, c] of COMMANDS.entries()) {
+      if (i > 0) stdin.write(ARROW_DOWN);
+      await frameIn(lastFrame, { has: [`(${i + 1}/${COMMANDS.length})`, `❯ /${c.name}`] });
+      expect(strip(lastFrame() ?? "")).toMatch(new RegExp(`❯ /${c.name}\\b.*${c.desc.slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    }
+    stdin.write(ARROW_DOWN); // past the last one, back to the first
+    await frameIn(lastFrame, { has: [`(1/${COMMANDS.length})`, "❯ /help"] });
   });
 
   it("opens a model picker on /model, marking the active one", async () => {

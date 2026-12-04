@@ -45,6 +45,11 @@ export function findToken(text: string, cursor: number): TokenQuery | undefined 
   return undefined;
 }
 
+/**
+ * The most rows the menu shows at once. Files are the best this many; commands
+ * are all offered and the menu scrolls, because a command that is not in the
+ * list is one nobody finds.
+ */
 export const MAX_SUGGESTIONS = 10;
 
 export function suggestCommands(term: string): Suggestion[] {
@@ -97,7 +102,7 @@ export interface SuggestSources {
 
 export function suggest(query: TokenQuery, sources: SuggestSources): Suggestion[] {
   return query.kind === "command"
-    ? suggestCommands(query.term).slice(0, MAX_SUGGESTIONS)
+    ? suggestCommands(query.term)
     : suggestFiles(query.term, sources.files());
 }
 

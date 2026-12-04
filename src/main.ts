@@ -47,6 +47,7 @@ import {
 import {
   IDENTITY_KEYS,
   configPath,
+  gatewayName,
   loadConfig,
   saveConfig,
   takeConfigNotices,
@@ -965,19 +966,12 @@ const CONNECTING_AFTER_MS = 700;
 const WAKING_AFTER_MS = 6_000;
 
 async function startupReads(client: GatewayClient, gatewayUrl: string) {
-  const host = (() => {
-    try {
-      return new URL(gatewayUrl).host;
-    } catch {
-      return gatewayUrl;
-    }
-  })();
   // Only on a terminal: a status line in a redirected stream is noise.
   const say = (text: string) => {
     if (process.stdout.isTTY) console.log(c.dim(text));
   };
   const timers = [
-    setTimeout(() => say(`  connecting to ${host}…`), CONNECTING_AFTER_MS),
+    setTimeout(() => say(`  connecting to ${gatewayName(gatewayUrl)}…`), CONNECTING_AFTER_MS),
     setTimeout(
       () => say("  still waiting: the server sleeps after a quiet spell and takes up to a minute to wake. ctrl+c cancels."),
       WAKING_AFTER_MS,

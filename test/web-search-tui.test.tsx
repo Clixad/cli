@@ -147,6 +147,31 @@ describe("a web search on a free model", () => {
   });
 });
 
+describe("a web search the balance cannot pay for", () => {
+  it("is refused on its own row, and the free turn goes on to its answer", async () => {
+    // It used to end the turn as "Out of credits", with the free limit unspent.
+    const w = wallet(0);
+    const client = stubClient({
+      wallet: w,
+      turns: [searchCall("t1", "vitest"), { free: true, creditsWaived: 410, freeCreditsLeft: 59_590, balance: 0 }],
+      searches: [],
+    });
+    client.webSearch = async () => {
+      throw new Error("Web search needs 1,050 credits and the balance is 0.\nThe free limit still works.");
+    };
+    const view = render(<App client={client} config={config(FREE)} wallet={w} />);
+    await tick(100);
+    await send(view, "look it up");
+    const frame = strip(view.lastFrame()!);
+    expect(frame).toContain("⎿  Web search needs 1,050 credits and the balance is 0.");
+    expect(frame).toContain("The free limit still works.");
+    expect(frame).toContain("done");
+    expect(frame).toContain("free limit: 59,590 left");
+    expect(frame).not.toContain("Out of credits");
+    view.unmount();
+  });
+});
+
 describe("a web search on a paid model", () => {
   it("is said to cost credits at the first search of the session, once, and a cached answer is free", async () => {
     const w = { ...wallet(9_000), free_tier: undefined };

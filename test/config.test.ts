@@ -221,6 +221,13 @@ describe("loadConfig", () => {
     expect(config.token).toBe("adg_hosted");
   });
 
+  it("calls the shipped gateway by its name, and any other by its host", async () => {
+    const { gatewayName, loadConfig } = await freshConfig();
+    expect(gatewayName(loadConfig().gatewayUrl)).toBe("Clixad");
+    expect(gatewayName("http://127.0.0.1:8787")).toBe("127.0.0.1:8787");
+    expect(gatewayName("not a url")).toBe("not a url");
+  });
+
   it("never migrates a URL the user chose themselves", async () => {
     storedConfig({ gatewayUrl: "http://127.0.0.1:9999", dashboardUrl: "https://dash.example.com" });
     const { loadConfig } = await freshConfig();

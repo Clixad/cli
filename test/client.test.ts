@@ -472,6 +472,19 @@ describe("what a web search cost", () => {
     expect(await new GatewayClient({ ...config }).webSearch("vitest")).toEqual({ results: [], cached: false });
   });
 
+  it("is told to the model when the balance cannot pay for one, and is never the paywall", async () => {
+    const message = "Web search needs 1,050 credits and the balance is 0.";
+    for (const status of [429, 402]) {
+      respond(JSON.stringify({ error: "insufficient_credits", message, balance: 0, estimated_cost: 1_050 }), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+      const err = await failure(new GatewayClient({ ...config }).webSearch("vitest"));
+      expect(err).not.toBeInstanceOf(PaywallError);
+      expect(err.message).toBe(message);
+    }
+  });
+
   it("reads the flat price off the catalog, and nothing from a gateway that sends none", async () => {
     const client = new GatewayClient({ ...config });
     ok({ data: [], web_search_credits: 1_050 });

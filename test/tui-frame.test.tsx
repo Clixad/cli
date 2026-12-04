@@ -31,6 +31,7 @@ import {
   fakeTerminal,
   plain,
   restoreProcessStdout,
+  screenOf,
   settle,
   tallestFrameRows,
   type FakeTerminal,
@@ -207,6 +208,24 @@ describe("the model picker at narrow widths", () => {
     expect(clearCount(term)).toBe(0);
     expect(tallestFrameRows(term)).toBeGreaterThan(0);
       expect(tallestFrameRows(term)).toBeLessThanOrEqual(16);
+  });
+
+  it("keeps the command menu, its hint and the input on a phone with its keyboard up", async () => {
+    for (const rows of [8, 10, 12, 16]) {
+      const term = fakeTerminal(rows, 60);
+      const { stdin } = mount(term);
+      await settle(150);
+      term.clear();
+      stdin.send("/");
+      await settle(150);
+      for (let i = 0; i < 12; i++) stdin.send("\u001b[B");
+      await settle(200);
+      const screen = screenOf(term).rows.join("\n");
+      expect(screen, `${rows} rows`).toContain("❯ /local");
+      expect(screen, `${rows} rows`).toMatch(/\(13\/\d+\)/);
+      expect(clearCount(term), `${rows} rows`).toBe(0);
+      expect(tallestFrameRows(term)).toBeLessThanOrEqual(rows);
+    }
   });
 
   it("keeps the label and the hint apart instead of overlapping them", async () => {

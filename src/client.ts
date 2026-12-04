@@ -984,10 +984,9 @@ export class PaywallError extends Error {
      *
      * Empty is the honest default and covers three different gateways: one too
      * old to send the field, one whose free tier is paused or out of budget, and
-     * one answering a 402 for something that is never free (a web search). All
-     * three mean the same thing to a caller — there is nothing to switch to —
-     * so none of them needs telling apart, and the ad wall is the answer to all
-     * of them.
+     * one with nothing left today on any free model. All three mean the same
+     * thing to a caller — there is nothing to switch to — so none of them needs
+     * telling apart, and the ad wall is the answer to all of them.
      *
      * The turn counts are the **gateway's arithmetic**. This program cannot import
      * the pricing engine, so a number divided out here would be a figure nothing
@@ -2147,10 +2146,8 @@ export class GatewayClient {
         "Web search isn't enabled on this gateway (no search key configured). Use web_fetch on a URL you know.",
       );
     }
-    // A search costs credits — it is a provider charge, not tokens, so the
-    // usual pre-authorization on a completion never saw it. Reported as the
-    // paywall it is, so the REPL opens the ad wall rather than printing a code.
-    if (res.status === 402) throw paywallError((await res.json()) as PaywallBody);
+    // Too few credits for a search arrives here too, and is the model's to work
+    // around: the turn it belongs to may be free and can finish without one.
     if (res.status === 429) {
       const body = (await res.json().catch(() => ({}))) as { message?: string };
       throw new Error(body.message ?? "Too many searches — wait a moment and try again.");

@@ -67,7 +67,7 @@ import {
 import { loadMcpConfig, McpHub, type McpPendingServer, type McpStatus } from "../mcp.ts";
 import { TodoList } from "../todos.ts";
 import { shells } from "../shells.ts";
-import { saveConfig, saveEffort, type CliConfig } from "../config.ts";
+import { gatewayName, saveConfig, saveEffort, type CliConfig } from "../config.ts";
 import { CREDIT_MODEL_NOTICE_ID, creditModelNotice, withNoticeSeen } from "../announcements.ts";
 import { preferencesInstruction, sponsorPreference, type TurnPreferences } from "../preferences.ts";
 import { effortLabel, effortRaised, effortsOf, parseEffortArg, resolveEffort, savedEffort } from "../effort.ts";
@@ -173,7 +173,7 @@ import {
 } from "../sponsor/render.ts";
 import { helpText } from "./commands.ts";
 import * as ed from "./editor.ts";
-import { applySuggestion, findToken, suggest, type Suggestion } from "./suggest.ts";
+import { applySuggestion, findToken, MAX_SUGGESTIONS, suggest, type Suggestion } from "./suggest.ts";
 import { renderMarkdown, renderMarkdownState, type MdState } from "./markdown.ts";
 import { splitStable, trimLeadingBlankLines } from "./stream.ts";
 import { diffTint, renderDiffRows, type DiffView } from "../diff.ts";
@@ -325,6 +325,8 @@ const MIN_PICKER_LABEL_COLS = 8;
 const PICKER_CHROME = 8;
 // The same without the subtitle or the spacers, for a terminal that has no room.
 const PICKER_CHROME_COMPACT = 5;
+// What the completion menu leaves room for: the input's border (2), the hint row (2).
+const MENU_CHROME = 4;
 // marginTop + border (2) + the hint row.
 const ASK_CHROME = 4;
 // The numbered form: marginTop + border (2) + title + question + three answers + the esc row.
@@ -1557,16 +1559,10 @@ export function App({
     // in the banner and "? cr" under the box have a reason next to them. The
     // agent still works the moment the gateway answers again.
     if (!wallet) {
-      let host = config.gatewayUrl;
-      try {
-        host = new URL(config.gatewayUrl).host;
-      } catch {
-        // keep the raw value
-      }
       push({
         kind: "notice",
         tone: "warn",
-        text: `  ${host} did not answer, so the balance is unknown for now. It fills in once a request gets through.`,
+        text: `  ${gatewayName(config.gatewayUrl)} did not answer, so the balance is unknown for now. It fills in once a request gets through.`,
       });
     }
     // The change of 14 November 2026, once per install, before the streak line
@@ -4879,6 +4875,17 @@ export function App({
   // box instead of pushing the whole frame past the viewport.
   const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, editor.lines.length));
   const inputFrom = windowStart(editor.row, editor.lines.length, inputRows);
+  // The completion menu scrolls under the selection, and on a short terminal (a
+  // phone with its keyboard up) it gives up rows before the input's border, the
+  // hint row or the working line do. No dialog is ever open beside it.
+  const menuRoom = Math.max(0, viewport - inputRows);
+  const menuHeight = Math.min(
+    menu.length,
+    MAX_SUGGESTIONS,
+    Math.max(Math.min(1, menuRoom), menuRoom - MENU_CHROME - (busy ? 2 : 0)),
+  );
+  const menuSel = Math.min(sel, Math.max(0, menu.length - 1));
+  const menuFrom = windowStart(menuSel, menu.length, menuHeight);
   // Queued messages sit above the box in the same column, so they are chrome
   // and have to be counted: an uncounted row makes the box drift for as long as
   // anything is waiting. Past three they become a count — a queue is a
@@ -4931,7 +4938,7 @@ export function App({
    * has to keep. The status line is reference material. The queue is a
    * reminder. The sponsored line is ours, and is the first thing we give up.
    */
-  let slack = Math.max(0, viewport - inputRows - modalFloor - menu.length);
+  let slack = Math.max(0, viewport - inputRows - modalFloor - menuHeight);
   const grant = (want: number) => {
     if (want <= 0 || want > slack) return 0;
     slack -= want;
@@ -5006,8 +5013,8 @@ export function App({
     }
   }, [drawnKey, placesKey]);
   // The completion menu is chrome too, and each of its rows is fitted below so
-  // that `menu.length` is a row count rather than an item count.
-  let budget = Math.max(0, viewport - chromeHeight - menu.length - busyHeight);
+  // that `menuHeight` is what it really takes.
+  let budget = Math.max(0, viewport - chromeHeight - menuHeight - busyHeight);
 
   // The picker scrolls under the selection rather than growing without limit:
   // the catalog is already fourteen models and a short terminal has no room for
@@ -5238,7 +5245,7 @@ export function App({
   // from `printed`, which is where the old formula always stood — so on a
   // screen that has never scrolled the two agree to the row.
   const used =
-    chromeHeight + menu.length + pickerHeight + askHeight + planHeight + buyHeight + busyHeight + liveHeight;
+    chromeHeight + menuHeight + pickerHeight + askHeight + planHeight + buyHeight + busyHeight + liveHeight;
   const lastScreen = screenRef.current;
   const freshScreen =
     !lastScreen ||
@@ -5421,19 +5428,27 @@ export function App({
     return { before: statusText.slice(0, at), warn: shown, after: statusText.slice(at + shown.length) };
   })();
   // The row that replaces it while a menu is open or ctrl+c is pending.
+  // Where the selection is in a list longer than the menu shows: without it a
+  // full menu looks like the whole list.
+  const menuAt = menu.length > menuHeight ? ` (${menuSel + 1}/${menu.length})` : "";
   const hintText = quitHint
     ? fitRow("  press ctrl+c again to quit", cols)
     : `  ${pickHint(
-        ["↑↓ choose · ⏎ run · tab complete · esc close", "↑↓ · ⏎ run · tab · esc", "↑↓ ⏎ tab esc"],
+        [
+          `↑↓ choose${menuAt} · ⏎ run · tab complete · esc close`,
+          `↑↓${menuAt} · ⏎ run · tab · esc`,
+          `↑↓${menuAt} ⏎ tab esc`,
+        ],
         Math.max(1, cols - 2),
       )}`;
-  // Completion rows, fitted for the picker's reason: `menu.length` is spent as
+  // Completion rows, fitted for the picker's reason: `menuHeight` is spent as
   // a row count, and a label and a hint that wrap independently both overflow
   // the budget and print the hint's tail at column zero.
-  const menuRows = menu.map((item, i) => {
-    const head = fitRow(`${i === sel ? "  ❯ " : "    "}${padColumns(item.label, labelW + 2)}`, cols);
+  const menuRows = menu.slice(menuFrom, menuFrom + menuHeight).map((item, i) => {
+    const selected = menuFrom + i === menuSel;
+    const head = fitRow(`${selected ? "  ❯ " : "    "}${padColumns(item.label, labelW + 2)}`, cols);
     const room = cols - visibleLength(head);
-    return { key: item.value, selected: i === sel, head, hint: room > 1 ? fitRow(item.hint, room) : "" };
+    return { key: item.value, selected, head, hint: room > 1 ? fitRow(item.hint, room) : "" };
   });
   // The working line. `busyHeight` reserves exactly two rows for it, and the
   // duck is two columns wide, so it is fitted like every other counted row.
