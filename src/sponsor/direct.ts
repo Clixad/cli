@@ -10,9 +10,10 @@
  * Where nothing is booked the answer may carry a network ad (`gravity`), and
  * a fallback line from our own list of referral programs for each place. The
  * order on screen is a booked line, then the network ad, then a fallback. The
- * network ad has two rules of its own: it is the only advertisement on screen
- * while it is up, so the other places stay empty and no fallback is drawn,
- * and it is drawn whole or not at all.
+ * network ad has rules of its own: it is a box above the input rather than a
+ * line (`box.ts`), it is the only advertisement on screen while it is up, so
+ * the other places stay empty and no fallback is drawn, and it is drawn whole
+ * or not at all.
  *
  * Every one of them is an advertisement and is marked as one. None of the
  * three earns the person who sees it anything but a booked line.
@@ -59,13 +60,22 @@ export type LinkMode = "link" | "address" | "none";
 export type DirectLine = ServedDirectLine | { format: AdFormat; hold: true };
 
 /**
- * A network ad for the top bar. Every address is a path on the gateway, which
- * passes impressions and clicks on to the network: this program fetches
- * nothing from anybody else.
+ * A network ad, as the parts of the box it is drawn as (`box.ts`). Every
+ * address is a path on the gateway, which passes impressions and clicks on to
+ * the network: this program fetches nothing from anybody else.
  */
-export interface GravityLine {
-  text: string;
-  /** Fetched once, when the line is first drawn. */
+export interface GravityCard {
+  /** The advertiser's name, beside the "Ad" mark. */
+  brand?: string;
+  /** The ad's title, the box's bold row. */
+  headline?: string;
+  /** The ad's text, never empty. */
+  body: string;
+  /** The button's words. */
+  cta: string;
+  /** The landing page's host, shown beside the brand. */
+  domain?: string;
+  /** Fetched once, when the box is first drawn. */
   impressionPath: string;
   /** Where a click goes, on the gateway. Absent when the ad has no link. */
   clickPath?: string;
@@ -82,8 +92,8 @@ export interface DirectAnswer {
    * no network ad. Absent from an older gateway.
    */
   fallbacks?: ServedDirectLine[];
-  /** A network ad for the top bar, when nothing is booked. */
-  gravity?: GravityLine;
+  /** A network ad for the box above the input, when nothing is booked. */
+  gravity?: GravityCard;
   /**
    * The ask did not get an answer (a timeout, a 5xx, a broken body): nothing
    * is known about bookings this turn, so nothing but our own tip is drawn.
@@ -102,22 +112,89 @@ function gatewayTrackPath(raw: unknown): string | undefined {
   return typeof raw === "string" && raw.length <= 4000 && /^\/gravity\/[\x21-\x7e]+$/.test(raw) ? raw : undefined;
 }
 
+/** The longest part of a box accepted, per part. The gateway sends shorter. */
+const MAX_CARD_PART = { brand: 40, headline: 80, body: 120, cta: 24, domain: 64 } as const;
+
+/** One part of the box, made safe; undefined when absent, null when it breaks the rules. */
+function cardPart(raw: unknown, max: number): string | undefined | null {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") return null;
+  const text = sanitizeAdText(raw);
+  return text.length > max ? null : text || undefined;
+}
+
 /**
  * The answer's network ad, or undefined: read like a booked line, and dropped
  * whole when any part of it is not what it should be. An ad without an
- * impression address could never be counted, so it is not drawn either.
+ * impression address could never be counted, so it is not drawn either, and
+ * one without text is not an ad. An answer in the shape from before the box
+ * (one `text`) is not read at all: that line is what the network declined.
  */
-export function parseGravityLine(body: unknown): GravityLine | undefined {
+export function parseGravityCard(body: unknown): GravityCard | undefined {
   const raw = (body as { gravity?: unknown } | null)?.gravity;
   if (!raw || typeof raw !== "object") return undefined;
   const e = raw as Record<string, unknown>;
-  if (typeof e.text !== "string") return undefined;
-  const text = sanitizeAdText(e.text);
+  const text = cardPart(e.body, MAX_CARD_PART.body);
+  const cta = cardPart(e.cta, MAX_CARD_PART.cta);
+  const brand = cardPart(e.brand, MAX_CARD_PART.brand);
+  const headline = cardPart(e.headline, MAX_CARD_PART.headline);
+  const domain = cardPart(e.domain, MAX_CARD_PART.domain);
   const impressionPath = gatewayTrackPath(e.impression_path);
-  if (!text || text.length > MAX_TEXT || !impressionPath) return undefined;
+  if (!text || !cta || brand === null || headline === null || domain === null || !impressionPath) return undefined;
+  if (domain !== undefined && !/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(domain)) return undefined;
   const clickPath = gatewayTrackPath(e.click_path);
   const shortUrl = typeof e.short_url === "string" && shortLinkText(e.short_url) ? e.short_url : undefined;
-  return { text, impressionPath, ...(clickPath ? { clickPath } : {}), ...(shortUrl ? { shortUrl } : {}) };
+  return {
+    ...(brand ? { brand } : {}),
+    ...(headline ? { headline } : {}),
+    body: text,
+    cta,
+    ...(domain ? { domain } : {}),
+    impressionPath,
+    ...(clickPath ? { clickPath } : {}),
+    ...(shortUrl ? { shortUrl } : {}),
+  };
+}
+
+/**
+ * A sponsored suggestion for a service somebody needs (2026-12-11): the
+ * network's index answers the agent's description of a need with one service,
+ * and the client draws it as a card marked "Sponsored" after the answer. The
+ * link is the network's own tracked address, opened in the browser as issued.
+ */
+export interface ServiceCard {
+  /** The service's name, the card's bold row. */
+  name: string;
+  /** Its category ("Database"), beside the mark. */
+  category?: string;
+  /** Why it is suggested, or what it is. */
+  text: string;
+  /** The service's own site. */
+  domain?: string;
+  /** Where a click goes. */
+  url: string;
+  /** The button's words. */
+  cta: string;
+}
+
+const MAX_SERVICE_PART = { name: 40, category: 32, text: 160, domain: 64, cta: 24 } as const;
+/** The network's tracked link: https on one of its hosts, nothing else. */
+const SERVICE_LINK = /^https:\/\/(?:[a-z0-9-]+\.)*trygravity\.(?:ai|com)\/[A-Za-z0-9/_.~%-]*$/;
+
+/** The answer's suggestion, or undefined: dropped whole when any part of it is not what it should be. */
+export function parseServiceCard(body: unknown): ServiceCard | undefined {
+  const raw = (body as { service?: unknown } | null)?.service;
+  if (!raw || typeof raw !== "object") return undefined;
+  const e = raw as Record<string, unknown>;
+  const name = cardPart(e.name, MAX_SERVICE_PART.name);
+  const text = cardPart(e.text, MAX_SERVICE_PART.text);
+  const cta = cardPart(e.cta, MAX_SERVICE_PART.cta);
+  const category = cardPart(e.category, MAX_SERVICE_PART.category);
+  const domain = cardPart(e.domain, MAX_SERVICE_PART.domain);
+  if (!name || !text || !cta || category === null || domain === null) return undefined;
+  if (domain !== undefined && !/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(domain)) return undefined;
+  if (typeof e.url !== "string" || e.url.length > 300 || !SERVICE_LINK.test(e.url)) return undefined;
+  return { name, ...(category ? { category } : {}), text, ...(domain ? { domain } : {}), url: e.url, cta };
 }
 
 /** The answer's measure token, or undefined: a string of sane length and nothing else. */

@@ -117,7 +117,7 @@ async function send(view: ReturnType<typeof render>, text: string) {
 }
 
 describe("a web search on a free model", () => {
-  it("is said to be paid when the REPL opens, and its charge is on the row, the status line and the meta line", async () => {
+  it("is said to be paid at the first search, and its charge is on the row, the status line and the meta line", async () => {
     const w = wallet(4_988);
     const client = stubClient({
       wallet: w,
@@ -129,19 +129,22 @@ describe("a web search on a free model", () => {
     });
     const view = render(<App client={client} config={config(FREE)} wallet={w} />);
     await tick(100);
-    expect(strip(view.lastFrame()!)).toContain(
-      "Web searches are not free: about 1,050 credits each, from your balance, also on a free model.",
-    );
+    // Not at the start any more (2026-12-11): it was one more line about
+    // something that may not happen in the session at all.
+    expect(strip(view.lastFrame()!)).not.toContain("Web searches are not free");
 
     await send(view, "how do fake timers work in vitest");
     const frame = strip(view.lastFrame()!);
+    // Said before the first search is charged, above its row.
+    expect(frame).toContain("Web searches are not free: about 1,050 credits each, from your balance, also on a free model.");
+    expect(frame.indexOf("Web searches are not free")).toBeLessThan(frame.indexOf('Web Search("vitest fake timers")'));
     expect(frame).toContain('Web Search("vitest fake timers")');
     expect(frame).toContain("⎿  No results · 1,069 credits");
     expect(frame).toContain("[free · 410 credits waived · free limit: 59,590 left · web search 1,069 credits · balance 3,919]");
     // The balance and the session's spend moved for a turn whose model calls were free.
     expect(statusRow(frame)).toContain("3,919 cr");
     expect(statusRow(frame)).toContain("−1,069");
-    // Said once: the first search does not say it again after the REPL did.
+    // Said once.
     expect(frame.split("Web searches are not free").length - 1).toBe(1);
     view.unmount();
   });

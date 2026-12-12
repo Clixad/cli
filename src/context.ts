@@ -131,6 +131,12 @@ export const INIT_PROMPT =
 export const INIT_HINT =
   "No CLIXAD.md in this project yet. /init writes one, and every later session here starts out knowing the layout.";
 
+/**
+ * The banner's tip in a project somebody comes back to without an instruction
+ * file (2026-12-11), in place of `INIT_HINT` as a line under the banner.
+ */
+export const INIT_TIP = { key: "/init", desc: "no CLIXAD.md here yet" } as const;
+
 /** Files whose presence says a directory is a project somebody works in. */
 const PROJECT_MARKERS = [".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "Gemfile"];
 

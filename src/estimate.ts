@@ -56,6 +56,38 @@ function callCredits(model: ModelInfo, inputTokens: number, outputTokens: number
   );
 }
 
+/**
+ * What this side adds to its estimate of a call's input before asking whether
+ * the free figure pays for it: the gateway counts a few things the REPL does
+ * not (the turn's mode and preferences lines, each tool call's id and name),
+ * and a figure shown for a call the gateway then refuses is the one mistake
+ * this check exists to prevent. Erring the other way hides a figure that
+ * would still have paid, which costs nothing.
+ */
+export const FREE_FIT_SLACK = { share: 0.1, tokens: 1_000 } as const;
+
+/**
+ * Whether what is left of the free allowance pays for the next call on this
+ * model (2026-12-07), as the gateway decides it: a call is free only while
+ * what is left covers its estimated input and `call_output_tokens` of output.
+ * Where the catalog or that figure has not arrived, anything above 0 counts.
+ */
+export function freeCallFits(
+  model: ModelInfo | undefined,
+  free: { credits_left: number; call_output_tokens?: number },
+  inputTokens: number,
+): boolean {
+  const output = free.call_output_tokens;
+  const rated =
+    model !== undefined &&
+    Number.isFinite(model.credits_per_mtoken_input) &&
+    Number.isFinite(model.credits_per_mtoken_output) &&
+    output !== undefined;
+  if (!rated) return free.credits_left > 0;
+  const input = Math.ceil(Math.max(0, inputTokens) * (1 + FREE_FIT_SLACK.share)) + FREE_FIT_SLACK.tokens;
+  return free.credits_left >= callCredits(model, input, output);
+}
+
 function taskCredits(model: ModelInfo, contextTokens: number, calls: number, shape: TaskShape): number {
   const start = Math.max(0, Math.round(contextTokens));
   let total = 0;

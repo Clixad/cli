@@ -8,6 +8,8 @@
 import { describe, expect, it } from "vitest";
 import {
   estimateClause,
+  FREE_FIT_SLACK,
+  freeCallFits,
   parseTaskShape,
   premiumLowNotice,
   premiumShortNotice,
@@ -208,3 +210,35 @@ describe("the premium notices", () => {
     );
   });
 });
+
+describe("whether the free figure pays for the next call (2026-12-07)", () => {
+  // 22,500 and 90,000 credits a million tokens: DeepSeek V4.1 Flash's rates.
+  const m = {
+    id: "deepseek-v4.1-flash",
+    credits_per_mtoken_input: 22_500,
+    credits_per_mtoken_output: 90_000,
+  } as ModelInfo;
+  const tier = (left: number) => ({ credits_left: left, call_output_tokens: 1_500 });
+
+  it("counts a figure only while it covers the call's input, with slack, and the gateway's output", () => {
+    const input = 4_000;
+    const needed = Math.ceil(
+      ((Math.ceil(input * (1 + FREE_FIT_SLACK.share)) + FREE_FIT_SLACK.tokens) * 22_500 + 1_500 * 90_000) / 1_000_000,
+    );
+    expect(needed).toBe(257);
+    expect(freeCallFits(m, tier(needed), input)).toBe(true);
+    expect(freeCallFits(m, tier(needed - 1), input)).toBe(false);
+    // The 180 left of a streak's 200 pays for no call here.
+    expect(freeCallFits(m, tier(180), input)).toBe(false);
+    // A longer conversation needs more.
+    expect(freeCallFits(m, tier(needed), 40_000)).toBe(false);
+  });
+
+  it("falls back to 'anything above 0' where the catalog or the gateway's output figure is missing", () => {
+    expect(freeCallFits(undefined, tier(1), 4_000)).toBe(true);
+    expect(freeCallFits(m, { credits_left: 1 }, 4_000)).toBe(true);
+    expect(freeCallFits({ id: "x" } as ModelInfo, tier(1), 4_000)).toBe(true);
+    expect(freeCallFits(undefined, tier(0), 4_000)).toBe(false);
+  });
+});
+

@@ -12,6 +12,9 @@ import { renderMarkdown, type MdState } from "./markdown.ts";
 import { trimLeadingBlankLines } from "./stream.ts";
 import type { ToolStatus } from "./present.ts";
 import type { PermissionMode } from "../permissions.ts";
+import { serviceBox, serviceCols, SERVICE_INDENT, type AdBoxLayout, type BoxPiece } from "../sponsor/box.ts";
+import type { ServiceCard } from "../sponsor/direct.ts";
+import { osc8 } from "../sponsor/hyperlink.ts";
 
 export const MANGO = "#f5b841";
 export const MANGO_BRIGHT = "#ffcf6b";
@@ -42,6 +45,29 @@ export const SLATE = "#8b98ae";
  */
 export const AD_TEXT = "#8a80b4";
 export const AD_MARK = "#6b6390";
+
+/**
+ * The network's ad as a box above the input (`sponsor/box.ts`, 2026-12-10).
+ *
+ * Unlike the lines it is meant to be seen, which is what the network asked for:
+ * a dark violet ground of its own with light text on it, so it reads the same
+ * on a dark terminal and a light one, the violet family of the line's
+ * accent, and still nothing of the mango that belongs to what the person is
+ * doing. The `Ad` mark is a filled tag at the start of its first row, and the
+ * button an inverted one. Measured on `ground`: `body` 10.6:1, `quiet` 5.9:1,
+ * `ink` on `mark` 8.9:1 and on `button` 10.1:1.
+ */
+export const AD_BOX = {
+  ground: "#1d1938",
+  border: "#9d8fe0",
+  mark: "#b8acf5",
+  icon: "#5e50c4",
+  headline: "#f4f1ff",
+  body: "#cfc9ec",
+  quiet: "#9a93c2",
+  button: "#c3b8ff",
+  ink: "#15122b",
+} as const;
 
 /**
  * A colour and a glyph per permission mode.
@@ -111,7 +137,17 @@ export type Entry =
       /** The detail is one ctrl+o away though no row was cut (a search's matches). */
       expandable?: boolean;
     }
-  | { id: number; kind: "notice"; text: string; tone?: "warn" | "error" | "good" };
+  | { id: number; kind: "notice"; text: string; tone?: "warn" | "error" | "good" }
+  | {
+      id: number;
+      kind: "service";
+      /** The network's sponsored suggestion, drawn as a card marked "Sponsored" after the answer. */
+      card: ServiceCard;
+      /** Whether the ad colours may be used (`adColorEnabled`). */
+      color: boolean;
+      /** Whether the terminal opens a link; without one the address is printed whole. */
+      link: boolean;
+    };
 
 /** Omit that distributes over the union (plain Omit would drop the extras). */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -410,6 +446,10 @@ export function entryHeight(entry: Entry, cols: number): number {
     case "user":
       // The text sits beside the two-column prompt and wraps inside what is left.
       return 1 + lineCount(entry.text, Math.max(1, cols - 2));
+    case "service": {
+      const layout = serviceBox(entry.card, serviceCols(cols), { color: entry.color, url: entry.link ? undefined : entry.card.url });
+      return layout ? 1 + layout.height : 0;
+    }
     default:
       return 1 + lineCount(entry.text, cols);
   }
@@ -464,6 +504,21 @@ export function EntryView({ entry, cols }: { entry: Entry; cols: number }) {
         </Box>
       );
 
+    case "service": {
+      // Laid out at the width it is drawn at, so a resize lays it out again;
+      // where it no longer fits whole it is not drawn at all.
+      const layout = serviceBox(entry.card, serviceCols(cols), {
+        color: entry.color,
+        url: entry.link ? undefined : entry.card.url,
+      });
+      if (!layout) return null;
+      return (
+        <Box marginTop={1} marginLeft={SERVICE_INDENT}>
+          <AdBoxView layout={layout} color={entry.color} link={entry.link ? entry.card.url : undefined} />
+        </Box>
+      );
+    }
+
     default:
       return (
         <Box marginTop={1}>
@@ -483,5 +538,97 @@ export function EntryView({ entry, cols }: { entry: Entry; cols: number }) {
           </Text>
         </Box>
       );
+  }
+}
+
+/**
+ * The network's ad as a box (`sponsor/box.ts` lays it out; this only paints).
+ *
+ * Its own dark ground and its own light text, so it reads the same on a dark
+ * terminal and a light one, and nothing in it borrows the mango of the
+ * person's own text. The mark is a filled tag, the button an inverted one, and
+ * the headline and the button are the link where the terminal can open one.
+ */
+export function AdBoxView({ layout, color, link }: { layout: AdBoxLayout; color: boolean; link?: string | undefined }): React.ReactElement {
+  return (
+    <Box
+      flexDirection="column"
+      width={layout.width}
+      borderStyle="round"
+      {...(color ? { borderColor: AD_BOX.border, backgroundColor: AD_BOX.ground, borderBackgroundColor: AD_BOX.ground } : {})}
+    >
+      {layout.rows.map((row, i) => (
+        <Text key={i} wrap="truncate-end">
+          {row.map((piece, j) => (
+            <BoxPieceText key={j} piece={piece} color={color} link={link} />
+          ))}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+export function BoxPieceText({ piece, color, link }: { piece: BoxPiece; color: boolean; link?: string | undefined }): React.ReactElement {
+  const { text, role } = piece;
+  // Only the words are a link, never the spaces a piece is padded with.
+  const words = text.trimEnd();
+  const after = text.slice(words.length);
+  const linked = (t: string) => (link && (role === "headline" || role === "cta") ? osc8(t, link) : t);
+  if (!color) {
+    const bold = role === "headline" || role === "cta" || role === "mark" || role === "iconLetter";
+    return (
+      <Text bold={bold} dimColor={role === "sep" || role === "domain"} underline={role === "short"}>
+        {linked(words)}
+        {after}
+      </Text>
+    );
+  }
+  switch (role) {
+    case "mark":
+      return (
+        <Text backgroundColor={AD_BOX.mark} color={AD_BOX.ink} bold>
+          {text}
+        </Text>
+      );
+    case "icon":
+      return <Text backgroundColor={AD_BOX.icon}>{text}</Text>;
+    case "iconLetter":
+      return (
+        <Text backgroundColor={AD_BOX.icon} color={AD_BOX.headline} bold>
+          {text}
+        </Text>
+      );
+    case "cta":
+      return (
+        <Text backgroundColor={AD_BOX.button} color={AD_BOX.ink} bold>
+          {linked(text)}
+        </Text>
+      );
+    case "headline":
+      return (
+        <Text color={AD_BOX.headline} bold>
+          {linked(words)}
+          {after}
+        </Text>
+      );
+    case "brand":
+      return (
+        <Text color={AD_BOX.headline} bold>
+          {text}
+        </Text>
+      );
+    case "sep":
+    case "domain":
+      return <Text color={AD_BOX.quiet}>{text}</Text>;
+    case "short":
+      return (
+        <Text color={AD_BOX.button} underline>
+          {text}
+        </Text>
+      );
+    case "body":
+      return <Text color={AD_BOX.body}>{text}</Text>;
+    default:
+      return <Text>{text}</Text>;
   }
 }

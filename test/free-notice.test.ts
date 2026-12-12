@@ -6,9 +6,11 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  FREE_NEEDS_AD,
   freeAlternativeLine,
   freeHelpLine,
   freeModelToName,
+  freeOnSurface,
   freeTierNotice,
   webSearchCostLine,
   type FreeTier,
@@ -206,3 +208,34 @@ describe("/wallet's first lines (2026-11-16)", () => {
     expect(walletSummaryLines({ balance: 120_000, free: undefined, premium: { unlocked: true, credits: 120_000 } })).toHaveLength(1);
   });
 });
+
+describe("free figures that come with the ad (2026-12-07)", () => {
+  const withAd: FreeTier = {
+    models: ["gpt-5-nano", "deepseek-v4.1-flash"],
+    daily_credits: 60_000,
+    credits_left: 60_000,
+    turns_left: { "gpt-5-nano": 250, "deepseek-v4.1-flash": 102 },
+    with_ad: true,
+  };
+
+  it("are read as nothing where the ad cannot be drawn, and as they are where it can", () => {
+    expect(freeOnSurface(withAd, true)).toBe(withAd);
+    const none = freeOnSurface(withAd, false)!;
+    expect(none).toMatchObject({ daily_credits: 0, credits_left: 0, ad_needed: true });
+    expect(Object.values(none.turns_left)).toEqual([0, 0]);
+    // Figures that do not depend on the ad are never touched.
+    const before = { ...withAd, with_ad: undefined };
+    expect(freeOnSurface(before, false)).toBe(before);
+    expect(freeOnSurface(undefined, false)).toBeUndefined();
+  });
+
+  it("are never announced where nothing is free, and say why instead of 'used up'", () => {
+    const none = freeOnSurface(withAd, false);
+    expect(freeTierNotice({ model: "deepseek-v4.1-flash", balance: 0, free: none })).toBeUndefined();
+    expect(freeHelpLine(none)).toEqual({ label: "free limit", desc: FREE_NEEDS_AD });
+    const lines = walletSummaryLines({ balance: 0, free: none });
+    expect(lines[0]).toBe(`free limit: ${FREE_NEEDS_AD}`);
+    expect(lines.join("\n")).not.toMatch(/used up/);
+  });
+});
+

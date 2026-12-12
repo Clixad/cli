@@ -82,6 +82,15 @@ const padTo = (c: Cell | undefined, width: number): string =>
 const truncate = (s: string, max: number): string =>
   stringWidth(s) > max ? sliceColumns(s, Math.max(0, max - 1)) + "…" : s;
 
+/** A path cut from the front, so the folder it ends in stays: "…/projects/api". */
+const truncateStart = (s: string, max: number): string => {
+  if (stringWidth(s) <= max) return s;
+  if (max <= 1) return "…".slice(0, max);
+  let tail = s;
+  while (stringWidth(tail) > max - 1) tail = tail.slice(1);
+  return "…" + tail;
+};
+
 function centered(rendered: string, visibleW: number, colW: number): Cell {
   const lead = Math.max(0, Math.floor((colW - visibleW) / 2));
   return cell(" ".repeat(lead) + rendered, lead + visibleW);
@@ -183,7 +192,24 @@ export interface BannerOpts {
   width?: number;
   /** Pin the rotating tip (tests); omitted, one is picked at random. */
   tipIndex?: number;
+  /**
+   * The tip this launch has to show instead of a rotating one: `/init` in a
+   * project without an instruction file, which used to be a line of its own
+   * under the banner.
+   */
+  tip?: { key: string; desc: string };
+  /**
+   * Short facts about today under the balance, each one row: the free turns,
+   * the streak. They used to be lines under the banner (2026-12-11); at most
+   * three are drawn.
+   */
+  facts?: string[];
+  /** The instruction files this session loaded, beside the directory ("CLIXAD.md"). */
+  context?: string;
 }
+
+/** The most facts the right column carries; with them it is as tall as the duck's column. */
+export const MAX_BANNER_FACTS = 3;
 
 /** Below this the box no longer fits two columns — main.ts falls back to compactBanner. */
 export const MIN_BANNER_WIDTH = 66;
@@ -200,9 +226,11 @@ function balanceLabel(opts: BannerOpts): string {
   return opts.balance === undefined ? "balance unavailable" : `${opts.balance.toLocaleString("en-US")} credits`;
 }
 
-/** "$0.42/$0.80 today" — kept short, it shares a row with the credit balance. */
+/** "$0.42 earned today", or "$0.42/$0.80 today" where a daily cap is set. */
 function earnedLabel(opts: BannerOpts): string {
-  return `$${opts.earnedUsdToday.toFixed(2)}/$${opts.maxRewardUsd.toFixed(2)} today`;
+  return opts.maxRewardUsd > 0
+    ? `$${opts.earnedUsdToday.toFixed(2)}/$${opts.maxRewardUsd.toFixed(2)} today`
+    : `$${opts.earnedUsdToday.toFixed(2)} earned today`;
 }
 const RIGHT_MAX = 34; // the tips/wallet column stops growing; extra width goes to the duck
 
@@ -219,10 +247,13 @@ export function welcomeBanner(opts: BannerOpts): string {
   const welcome = greeting(opts, Math.max(1, Math.min(18, leftW - (opts.newAccount ? 20 : 15))));
 
   const duck = duckLines();
-  const home = truncate(cwd, leftW);
+  // The directory, and beside it the instruction files this session loaded;
+  // the directory gives way first, the files are what is news.
+  const ctx = opts.context ? ` · ${opts.context}` : "";
+  const home = ctx ? truncate(truncateStart(cwd, Math.max(4, leftW - stringWidth(ctx))) + ctx, leftW) : truncateStart(cwd, leftW);
   // The tip replaces what used to be a second copy of the model id; the desc is
   // trimmed to whatever is left of the column after "◆ " and the key.
-  const hint = bannerTip(opts.tipIndex);
+  const hint = opts.tip ?? bannerTip(opts.tipIndex);
   const hintDesc = truncate(hint.desc, Math.max(1, leftW - 3 - hint.key.length));
   const left: Cell[] = [
     centered(BOLD + TEXT + welcome + R, welcome.length, leftW),
@@ -234,7 +265,7 @@ export function welcomeBanner(opts: BannerOpts): string {
       2 + hint.key.length + 1 + hintDesc.length,
       leftW,
     ),
-    centered(FAINT + home + R, home.length, leftW),
+    centered(FAINT + home + R, stringWidth(home), leftW),
   ];
 
   const tip = (k: string, d: string): Cell =>
@@ -248,9 +279,14 @@ export function welcomeBanner(opts: BannerOpts): string {
     cell("", 0),
     cell(BOLD + MANGO + "Wallet" + R, 6),
     cell(TEXT + balanceLabel(opts) + R, balanceLabel(opts).length),
-    // Without a wallet there is no earned figure either, and "$0.00/$0.00" is
-    // two invented numbers rather than a statement of what is unknown.
-    opts.balance === undefined ? cell("", 0) : cell(MUTED + earnedLabel(opts) + R, earnedLabel(opts).length),
+    // Today's facts, a row each, cut to the column rather than wrapped.
+    ...(opts.facts ?? []).slice(0, MAX_BANNER_FACTS).map((f) => {
+      const t = truncate(f, rightW);
+      return cell(MUTED + t + R, stringWidth(t));
+    }),
+    // What the offer walls paid today, only once they paid something: with no
+    // daily cap any more, "$0.00/$0.00" said nothing at all.
+    ...(opts.balance !== undefined && opts.earnedUsdToday > 0 ? [cell(MUTED + earnedLabel(opts) + R, earnedLabel(opts).length)] : []),
   ];
 
   const rows = Math.max(left.length, right.length);
@@ -272,32 +308,87 @@ export function welcomeBanner(opts: BannerOpts): string {
 }
 
 /**
- * Compact fallback for narrow terminals: duck + one-liner, no box.
+ * From this width the narrow box keeps the duck beside the text: the text
+ * column is then 29 columns, which every tip fits whole. Below it the duck
+ * goes and the text has the box to itself.
+ */
+export const NARROW_DUCK_MIN_WIDTH = 50;
+/** Below this there is no room for a box worth drawing, and the banner is plain rows. */
+export const NARROW_BOX_MIN_WIDTH = 28;
+/** Columns between the duck and the text in the narrow box. */
+const NARROW_GAP = 3;
+
+/**
+ * The banner below `MIN_BANNER_WIDTH`: the wide box's frame, title and wallet,
+ * set in one column of text with the duck beside it where it fits.
  *
- * It used to ignore `width` entirely, which made it the *wrong* fallback: its
- * tip-and-balance row runs to about 45 columns, so at 40 or 30 it wrapped and
- * the banner the narrow path exists to provide was itself broken. Both text
- * rows are now cut to the width; the duck is 16 columns including its indent
- * and is left alone, since a clipped duck is worse than no duck.
+ * It used to be a duck and loose rows with no frame, the balance glued to the
+ * end of the tip's row (2026-12-11, Flo: it should look like the wide box).
+ * Every row is cut to the width and is one row, like the wide box's.
  */
 export function compactBanner(opts: BannerOpts): string {
   const width = Math.max(1, opts.width ?? MIN_BANNER_WIDTH);
-  const welcome = truncate(greeting(opts), Math.max(1, width - 2));
-  const hint = bannerTip(opts.tipIndex);
-  const balance = balanceLabel(opts);
-  // "  ◆ " + key + " " + desc + "  · " + balance
-  const room = width - (4 + stringWidth(hint.key) + 1 + 4 + stringWidth(balance));
-  // `truncate` spends its last column on the ellipsis, so a budget of one or
-  // zero yields "…" — a description that is nothing but a mark saying there was
-  // one. Below three columns the description is dropped instead.
-  const desc = room >= 3 ? truncate(hint.desc, room) : "";
-  const tipRow = desc
-    ? `  ${MANGO}◆${R} ${BOLD}${TEXT}${hint.key}${R} ${FAINT}${desc}${R}  ${FAINT}·${R} ${balance}`
-    : truncate(`  ${MANGO}◆${R} ${BOLD}${TEXT}${hint.key}${R}  ${FAINT}·${R} ${balance}`, width);
-  // The duck is 14 columns plus a two-column indent. Narrower than that it is
-  // not a duck, it is a wrapped smear across three rows.
-  const duck = width >= DUCK_W + 2 ? duckLines().map((d) => "  " + d).join("\n") + "\n\n" : "";
-  return `${duck}  ${BOLD}${TEXT}${welcome}${R}\n${tipRow}\n`;
+  if (width < NARROW_BOX_MIN_WIDTH) return plainBanner(opts, width);
+
+  const inner = width - 4; // "│ " + content + " │"
+  const withDuck = width >= NARROW_DUCK_MIN_WIDTH;
+  const textW = withDuck ? inner - DUCK_W - NARROW_GAP : inner;
+
+  const welcome = truncate(greeting(opts), textW);
+  const hint = opts.tip ?? bannerTip(opts.tipIndex);
+  const key = truncate(hint.key, Math.max(1, textW - 2));
+  const descRoom = textW - 2 - stringWidth(key) - 1;
+  const desc = descRoom >= 3 ? truncate(hint.desc, descRoom) : "";
+  const cwd = opts.cwd.replace(homedir(), "~").replace(/\\/g, "/");
+  const ctx = opts.context ? ` · ${opts.context}` : "";
+  const home = ctx ? truncate(truncateStart(cwd, Math.max(4, textW - stringWidth(ctx))) + ctx, textW) : truncateStart(cwd, textW);
+  const balance = truncate(balanceLabel(opts), textW);
+  const muted = (t: string): Cell => {
+    const cut = truncate(t, textW);
+    return cell(MUTED + cut + R, stringWidth(cut));
+  };
+
+  const text: Cell[] = [
+    cell(BOLD + TEXT + welcome + R, stringWidth(welcome)),
+    cell(
+      MANGO + "◆ " + R + BOLD + TEXT + key + R + (desc ? FAINT + " " + desc + R : ""),
+      2 + stringWidth(key) + (desc ? 1 + stringWidth(desc) : 0),
+    ),
+    cell(FAINT + home + R, stringWidth(home)),
+    cell("", 0),
+    cell(BOLD + MANGO + "Wallet" + R, 6),
+    cell(TEXT + balance + R, stringWidth(balance)),
+    ...(opts.facts ?? []).slice(0, MAX_BANNER_FACTS).map(muted),
+    ...(opts.balance !== undefined && opts.earnedUsdToday > 0 ? [muted(earnedLabel(opts))] : []),
+  ];
+
+  const duck = withDuck ? duckLines() : [];
+  const rows = Math.max(text.length, duck.length);
+  // The duck sits in the middle of the rows it stands beside.
+  const duckAt = Math.floor((rows - duck.length) / 2);
+  const out: string[] = [];
+  const label = truncate(`Clixad ${opts.version}`, Math.max(1, width - 6));
+  out.push(MANGO + `╭─ ${BOLD}${label}${R}${MANGO} ` + "─".repeat(Math.max(0, width - 5 - stringWidth(label))) + "╮" + R);
+  for (let i = 0; i < rows; i++) {
+    const d = duck[i - duckAt];
+    const left = withDuck ? (d ?? " ".repeat(DUCK_W)) + " ".repeat(NARROW_GAP) : "";
+    out.push(`${MANGO}│${R} ${left}${padTo(text[i], textW)} ${MANGO}│${R}`);
+  }
+  out.push(MANGO + "╰" + "─".repeat(width - 2) + "╯" + R);
+  return out.join("\n");
+}
+
+/** Narrower than any box: the same facts as plain rows, each cut to the width. */
+function plainBanner(opts: BannerOpts, width: number): string {
+  const fit = (t: string) => truncate(t, Math.max(1, width - 2));
+  const hint = opts.tip ?? bannerTip(opts.tipIndex);
+  const rows = [
+    `  ${BOLD}${TEXT}${fit(greeting(opts))}${R}`,
+    `  ${MANGO}◆${R} ${BOLD}${TEXT}${truncate(hint.key, Math.max(1, width - 4))}${R}`,
+    `  ${TEXT}${fit(balanceLabel(opts))}${R}`,
+    ...(opts.facts ?? []).slice(0, MAX_BANNER_FACTS).map((f) => `  ${MUTED}${fit(f)}${R}`),
+  ];
+  return rows.join("\n");
 }
 
 /**

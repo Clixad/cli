@@ -497,22 +497,58 @@ describe("what a web search cost", () => {
 });
 
 describe("the network's ad", () => {
-  it("is asked for by naming the capability, and read off the answer", async () => {
+  it("is asked for by naming the box, only where the box fits, and read off the answer (2026-12-10)", async () => {
     const fetchSpy = vi.fn(
       async () =>
         new Response(
           JSON.stringify({
             lines: [],
-            gravity: { text: "Northwind: free CI", impression_path: "/gravity/api.trygravity.ai/track/imp?p=1" },
+            gravity: { body: "Free CI minutes.", cta: "Try it", impression_path: "/gravity/i/api.trygravity.ai/track/imp?p=1" },
           }),
           { status: 200 },
         ),
     );
     vi.stubGlobal("fetch", fetchSpy);
-    const answer = await new GatewayClient(config).directSponsor(["top_bar"], 80);
-    expect(answer.gravity).toEqual({ text: "Northwind: free CI", impressionPath: "/gravity/api.trygravity.ai/track/imp?p=1" });
+    const answer = await new GatewayClient(config).directSponsor(["top_bar"], 80, undefined, undefined, undefined, true);
+    expect(answer.gravity).toEqual({ body: "Free CI minutes.", cta: "Try it", impressionPath: "/gravity/i/api.trygravity.ai/track/imp?p=1" });
     const [url] = fetchSpy.mock.calls[0] as unknown as [string];
-    expect(url).toBe(`${config.gatewayUrl}/v1/sponsor/direct?gravity=1`);
+    expect(url).toBe(`${config.gatewayUrl}/v1/sponsor/direct?gravity=2`);
+    // Where the box does not fit, the ad is not asked for at all.
+    await new GatewayClient(config).directSponsor(["top_bar"], 40);
+    expect((fetchSpy.mock.calls[1] as unknown as [string])[0]).toBe(`${config.gatewayUrl}/v1/sponsor/direct`);
+  });
+
+  it("asks for a sponsored suggestion with the agent's words and the conversation, and never throws (2026-12-11)", async () => {
+    const service = {
+      name: "Neon",
+      text: "Serverless Postgres.",
+      url: "https://index.trygravity.com/go/9b3f6a1e-0000-4000-8000-000000000003",
+      cta: "Learn more",
+    };
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ service }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const client = new GatewayClient(config);
+    expect(await client.suggestService("Postgres for Next.js", "20261211T101500-a1b2")).toEqual(service);
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`${config.gatewayUrl}/v1/sponsor/service`);
+    expect(JSON.parse(String(init.body))).toEqual({ query: "Postgres for Next.js", conversation: "20261211T101500-a1b2", surface: "terminal" });
+    respond("{}", { status: 200 });
+    expect(await client.suggestService("db", "20261211T101500-a1b2")).toBeNull();
+    respond("nope", { status: 404 });
+    expect(await client.suggestService("db", "20261211T101500-a1b2")).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("fetch failed"); }));
+    expect(await client.suggestService("db", "20261211T101500-a1b2")).toBeNull();
+  });
+
+  it("sends the conversation only beside a typed message", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ lines: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const client = new GatewayClient(config);
+    await client.directSponsor(["top_bar"], 80, undefined, "which CI?", "20261209T101500-a1b2");
+    await client.directSponsor(["top_bar"], 80, undefined, undefined, "20261209T101500-a1b2");
+    const bodies = fetchSpy.mock.calls.map((c) => JSON.parse(String((c as unknown as [string, RequestInit])[1].body)));
+    expect(bodies[0]).toEqual({ formats: ["top_bar"], cols: 80, context: "which CI?", conversation: "20261209T101500-a1b2" });
+    expect(bodies[1]).toEqual({ formats: ["top_bar"], cols: 80 });
   });
 
   it("tells its impression to the gateway only, without the account's token, and never throws", async () => {
@@ -593,7 +629,7 @@ describe("asking for booked lines", () => {
     vi.stubGlobal("fetch", fetchSpy);
     expect(await ask()).toEqual({ supported: true, lines: [{ format: "top_bar", hold: true }] });
     const [url, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe(`${config.gatewayUrl}/v1/sponsor/direct?gravity=1`);
+    expect(url).toBe(`${config.gatewayUrl}/v1/sponsor/direct`);
     expect(JSON.parse(String(init.body))).toEqual({ formats: ["top_bar"], cols: 80 });
   });
 
@@ -804,5 +840,36 @@ describe("the access column", () => {
     expect(premiumUnlockHint(null)).toBe("premium: an offer-wall survey unlocks it");
     expect(premiumHeadline(5)).toBe("Premium: complete an offer-wall survey or buy credits from $5.");
     expect(premiumHeadline(null)).toBe("Premium: complete an offer-wall survey to unlock it.");
+  });
+});
+
+describe("where the ad is shown (2026-12-06)", () => {
+  /** The headers of the one request a client call makes. */
+  async function headersOf(setup: (c: GatewayClient) => void): Promise<Headers> {
+    const seen: Headers[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        seen.push(new Headers(init?.headers));
+        return new Response(JSON.stringify({ balance: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    const client = new GatewayClient(config);
+    setup(client);
+    await client.wallet().catch(() => undefined);
+    return seen[0]!;
+  }
+
+  it("says none by default, as clixad -p and the one-shot commands do", async () => {
+    // Never absent (2026-12-07): a CLI from before the ad sends nothing, and
+    // the gateway tells that one to update instead.
+    expect((await headersOf(() => {})).get("x-clixad-ad-surface")).toBe("none");
+  });
+
+  it("says terminal while the REPL can show the ad, read afresh for every request", async () => {
+    let on = true;
+    expect((await headersOf((c) => c.setAdSurface(() => (on ? "terminal" : null)))).get("x-clixad-ad-surface")).toBe("terminal");
+    on = false;
+    expect((await headersOf((c) => c.setAdSurface(() => (on ? "terminal" : null)))).get("x-clixad-ad-surface")).toBe("none");
   });
 });

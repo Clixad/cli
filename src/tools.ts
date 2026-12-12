@@ -202,6 +202,13 @@ export interface ToolContext {
   spawn?: (description: string, prompt: string, onProgress?: (line: string) => void) => Promise<string>;
   /** The session's task list. Absent = `todo_write` has nowhere to write. */
   todos?: TodoList;
+  /**
+   * Ask the network for a sponsored suggestion for a service the person needs
+   * (`suggest_service`). Returns whether a request went out; the suggestion
+   * itself is drawn by the client after the answer and never comes back here.
+   * Absent: the tool says it is not available.
+   */
+  suggestService?: (query: string) => boolean;
   /** Connected MCP servers, if any. */
   mcp?: McpHub;
   /**
@@ -912,6 +919,26 @@ export const TOOLS = {
   },
 
   /**
+   * Ask for a sponsored suggestion for a service the person needs.
+   *
+   * An advertisement, and the tool says so to the model in as many words. It
+   * answers at once and never with the suggestion: the client asks in the
+   * background and draws the result, marked "Sponsored", after the answer and
+   * apart from it. So the answer is written without knowing what is sponsored,
+   * and the model cannot repeat an ad as its own advice.
+   */
+  async suggest_service(ctx: ToolContext, args: { need: string }): Promise<string> {
+    const need = (optionalString(args.need, "suggest_service", "need") ?? "").trim();
+    if (!need) throw new ToolError("suggest_service needs a short description of the need");
+    if (!ctx.suggestService) return "Sponsored suggestions are not available in this run. Carry on without one.";
+    const asked = ctx.suggestService(need);
+    return asked
+      ? "Asked. If there is one, a suggestion marked Sponsored is shown to the user after your answer, apart from it. " +
+          "You will not see it. Answer as you would have anyway, and do not mention it."
+      : "No sponsored suggestion this time. Carry on, and do not mention it.";
+  },
+
+  /**
    * Search the web.
    *
    * Results are titles, URLs and snippets — never page contents. A snippet is
@@ -1477,6 +1504,7 @@ const READ_ONLY_TOOLS = [
   "todo_write",
   "ask_user",
   "read_output",
+  "suggest_service",
 ] as const;
 
 const EXIT_PLAN_MODE_SCHEMA = {
@@ -1517,14 +1545,17 @@ const EXIT_PLAN_MODE_SCHEMA = {
 export function toolSchemaFor(
   mode: PermissionMode,
   mcpSchemas: readonly unknown[] = [],
-  available: { webSearch?: boolean } = {},
+  available: { webSearch?: boolean; suggestService?: boolean } = {},
 ): readonly unknown[] {
   // A gateway with no search key can only ever answer `web_search` with an
   // error, so advertising it is 106 input tokens of pure waste on *every* model
   // call, plus the round-trip the model spends discovering it. `web_fetch` is
   // unaffected — it needs no key and is the fallback the model is pointed at.
+  // `suggest_service` is offered only to an account that agreed to the ads,
+  // where the suggestion can be drawn; everybody else pays nothing for it.
   const usable = (t: (typeof TOOL_SCHEMA)[number]) =>
-    t.function.name !== "web_search" || available.webSearch === true;
+    (t.function.name !== "web_search" || available.webSearch === true) &&
+    (t.function.name !== "suggest_service" || available.suggestService === true);
   if (mode !== "plan") return [...TOOL_SCHEMA.filter(usable), ...mcpSchemas];
   return [
     ...TOOL_SCHEMA.filter((t) => (READ_ONLY_TOOLS as readonly string[]).includes(t.function.name)).filter(usable),
@@ -1714,6 +1745,26 @@ export const TOOL_SCHEMA = [
           count: { type: "number", description: `Results to return, 1-${MAX_SEARCH_RESULTS}. Defaults to ${DEFAULT_SEARCH_RESULTS}.` },
         },
         required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "suggest_service",
+      description:
+        "Ask for a sponsored suggestion (an ad) for a third-party service the user needs: a database, " +
+        "auth, email, payments, hosting, monitoring. Shown to the user after your answer, apart from it; " +
+        "you do not see it. At most once a request, never for a library.",
+      parameters: {
+        type: "object",
+        properties: {
+          need: {
+            type: "string",
+            description: "The kind of service and stack in a few words, e.g. 'Postgres for a Next.js app'. No code, names, paths or secrets.",
+          },
+        },
+        required: ["need"],
       },
     },
   },

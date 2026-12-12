@@ -65,6 +65,8 @@ import { shells } from "./shells.ts";
 import { hasSessionIn, latestSession, listSessions, loadSession, sameDirectory, type StoredSession } from "./session.ts";
 import { contextTokensFor, runKimiCode } from "./kimi.ts";
 import { clearScreen } from "./banner.ts";
+import { sponsorEnabled } from "./sponsor/render.ts";
+import { adBoxFits } from "./sponsor/box.ts";
 import { loadTui } from "./tui/load.ts";
 import { openBrowser } from "./browser.ts";
 import { palette } from "./color.ts";
@@ -842,6 +844,16 @@ async function repl(
   // one that matters most: a token persists, so most people never run `login`
   // again after the first time, and opening the REPL is what "coming back"
   // actually looks like.
+  //
+  // Said to be from where the ad is shown when this terminal can draw it, as
+  // far as this machine can tell before the account's own setting arrives
+  // with these reads: the gateway answers with the free figures that hold
+  // where they are asked from, and the REPL reads them as nothing if its line
+  // turns out to be off (`freeOnSurface`). The REPL takes this over on mount.
+  const adFromHere =
+    sponsorEnabled({ isTTY: Boolean(process.stdout.isTTY), env: process.env, configEnabled: config.sponsor }) &&
+    adBoxFits(process.stdout.columns ?? 80, process.stdout.rows ?? 24);
+  client.setAdSurface(() => (adFromHere ? "terminal" : null));
   const { streak, wallet, settings } = await startupReads(client, config.gatewayUrl);
   // Before the TUI, which reads `config.model` on its first frame.
   const preferences = await syncPreferences(client, config, settings);

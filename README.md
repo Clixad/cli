@@ -6,6 +6,15 @@ limit, which resets at 00:00 UTC. Our own surveys and the daily login streak rai
 for that day and the next. You earn credits on the offer walls or buy them. They work on every model
 and do not expire. Budget models use the free limit first, then credits.
 
+The free limit is paid for by advertising. With your yes (`/ads`, asked once when the tool opens), an
+ad from Gravity, an ad network, sits in a box above the input box, matched to the message you type
+for that turn with keys, passwords, email addresses and similar details taken out first; your
+files, command output and the model's answers are never sent. Without a yes nothing goes to Gravity
+and you use credits or your own OpenRouter key (`/key`) instead. The free limit is used only where
+the ad is shown: not in `clixad -p`, with `CLIXAD_SPONSOR=0` or on a terminal too small for the box.
+Accounts opened before this rule keep the free limit for 30 days whatever they answer. The
+[privacy policy](https://clixad.io/privacy.html), section 8, lists exactly what an ad request carries.
+
 `/model` marks which models are free and shows roughly how many free turns the limit still buys on
 each. The same limit goes a lot further on the cheapest one. The status line counts it down,
 and once it is gone the model carries on against credits. The REPL names the free models when it

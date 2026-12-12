@@ -13,8 +13,10 @@
  *  - nothing booked, or an older gateway, leaves our own tip;
  *  - a booked line is reported once, after the turn, to its own route, and
  *    only if it was drawn;
- *  - the network's ad goes in the top bar alone, whole or not at all, and its
- *    impression is told once, when it is first drawn, through the gateway;
+ *  - the network's ad is a box above the input (2026-12-10), alone, whole or
+ *    not at all, that stays until the next message brings another, gives way
+ *    to dialogs and to a short or narrow terminal, and whose impression is
+ *    told once, when it is first drawn, through the gateway;
  *  - a fallback line is drawn only where nothing else filled the place,
  *    marked as an advertisement, with its short address after it where
  *    everything fits, and reported to its own route.
@@ -32,14 +34,19 @@ import type { AdFormat } from "../src/sponsor/formats.ts";
 import {
   parseDirectLines,
   parseFallbackLines,
-  parseGravityLine,
+  parseGravityCard,
   sanitizeAdText,
   shortLinkText,
   type DirectAnswer,
-  type GravityLine,
+  type GravityCard,
   type ServedDirectLine,
 } from "../src/sponsor/direct.ts";
 import { AD_LABEL, SIDEBAR_MIN_COLS } from "../src/sponsor/render.ts";
+import { BOX_MIN_COLS, BOX_MIN_ROWS } from "../src/sponsor/box.ts";
+import { NO_PREFERENCES, type TurnPreferences } from "../src/preferences.ts";
+
+/** An account that said yes to `/ads`: its typed message goes with the ask. */
+const SHARING: TurnPreferences = { ...NO_PREFERENCES, adNetwork: true, adContext: true };
 
 const config: CliConfig = {
   gatewayUrl: "http://127.0.0.1:8787",
@@ -540,33 +547,65 @@ describe("a fallback line", () => {
 
 // ---- the network's ad -----------------------------------------------------------
 
-const GRAVITY: GravityLine = {
-  text: "Northwind: free CI minutes for open source",
-  impressionPath: "/gravity/api.trygravity.ai/track/imp?p=enc_imp",
-  clickPath: "/gravity/api.trygravity.ai/track/click?p=enc_click",
+const GRAVITY: GravityCard = {
+  brand: "Northwind",
+  headline: "CI that waits for nobody",
+  body: "Free CI minutes for every open source project.",
+  cta: "Try it free",
+  domain: "northwind.example",
+  impressionPath: "/gravity/i/api.trygravity.ai/track/imp?p=enc_imp",
+  clickPath: "/gravity/c/api.trygravity.ai/track/click?p=enc_click",
 };
 
-describe("the network's ad", () => {
+/** The rows of the last frame from the box's top border to its bottom one, or []. */
+const boxRows = (rows: string[]): string[] => {
+  const mark = rows.findIndex((r) => /^│\s+Ad {2}/.test(r));
+  if (mark < 1 || !rows[mark - 1]!.startsWith("╭")) return [];
+  const bottom = rows.findIndex((r, i) => i > mark && r.startsWith("╰"));
+  return bottom < 0 ? [] : rows.slice(mark - 1, bottom + 1);
+};
+/** The row the input's prompt is on. */
+const promptRow = (rows: string[]): number => rows.findIndex((r) => r.includes("❯"));
+
+/** An asker that records whether it said the box fits (`gravity=2`). */
+function askingBox(answer: DirectAnswer | ((n: number) => DirectAnswer), boxes: boolean[]) {
+  return async (_f: readonly AdFormat[], _c: number, _s?: AbortSignal, _ctx?: string, _conv?: string, box?: boolean) => {
+    boxes.push(box === true);
+    return typeof answer === "function" ? answer(boxes.length) : answer;
+  };
+}
+
+describe("the network's ad, as a box above the input (2026-12-10)", () => {
   afterEach(() => {
     delete process.env.FORCE_HYPERLINK;
   });
 
-  it("goes in the top bar, marked, and alone: no fallback and nothing in the other places", async () => {
+  it("is a box right above the input, marked first, the width of the terminal, and alone: no fallback and nothing in the other places", async () => {
     const term = fakeTerminal(30, 120);
     const { client, impressions, fallback, release } = watchingClient();
+    const boxes: boolean[] = [];
     mount(term, {
       client,
       initialTask: "go",
-      sponsorDirect: asking({ supported: true, lines: [], fallbacks: ALL_FALLBACKS, gravity: GRAVITY }, []),
+      sponsorDirect: askingBox({ supported: true, lines: [], fallbacks: ALL_FALLBACKS, gravity: GRAVITY }, boxes),
     });
     await settle(300);
+    expect(boxes).toEqual([true]);
     const rows = lastFrame(term);
-    const top = rows.find((r) => r.includes(GRAVITY.text));
-    expect(top).toContain(`${AD_LABEL} · ${GRAVITY.text}`);
+    const box = boxRows(rows);
+    expect(box.length).toBeGreaterThanOrEqual(5);
+    // Every row of it the terminal's width, nothing cut.
+    for (const row of box) expect([...row].length).toBe(120);
+    const inside = box.join("\n");
+    expect(box[1]).toMatch(/^│\s+Ad {2}Northwind · northwind\.example\s+│$/);
+    for (const part of [GRAVITY.headline!, GRAVITY.body, `${GRAVITY.cta} ↗`]) expect(inside).toContain(part);
+    // Right above the input: the row under the box is the input's top rule.
+    const bottom = rows.indexOf(box[box.length - 1]!);
+    expect(promptRow(rows)).toBe(bottom + 2);
     const out = plain(term.output());
     for (const text of Object.values(FALLBACK)) expect(out).not.toContain(text);
-    // Only one advertisement mark on screen: the card's would be a second.
-    expect(rows.filter((r) => r.includes(AD_LABEL)).length).toBe(1);
+    // One advertisement mark on screen, the box's.
+    expect(rows.filter((r) => r.includes(`${AD_LABEL} ·`)).length).toBe(0);
     expect(clearCount(term)).toBe(0);
     release();
     await settle(150);
@@ -574,7 +613,7 @@ describe("the network's ad", () => {
     expect(impressions).toEqual([GRAVITY.impressionPath]);
   });
 
-  it("tells its impression once, when it is first drawn, however often the frame repaints", async () => {
+  it("stays above the input after the turn, and tells its impression once however often the frame repaints", async () => {
     const term = fakeTerminal(30, 120);
     const { client, impressions, release } = watchingClient();
     let answer: (a: DirectAnswer) => void = () => {};
@@ -585,37 +624,204 @@ describe("the network's ad", () => {
     expect(impressions).toEqual([]);
     answer({ supported: true, lines: [], gravity: GRAVITY });
     await settle(600);
-    expect(lastFrame(term).some((r) => r.includes(GRAVITY.text))).toBe(true);
+    expect(boxRows(lastFrame(term)).join("\n")).toContain(GRAVITY.headline);
     expect(impressions).toEqual([GRAVITY.impressionPath]);
     release();
-    await settle(150);
+    await settle(300);
+    // The turn is over and the box is still there, right above the input.
+    const rows = lastFrame(term);
+    const box = boxRows(rows);
+    expect(box.join("\n")).toContain(GRAVITY.headline);
+    expect(promptRow(rows)).toBe(rows.indexOf(box[box.length - 1]!) + 2);
     expect(impressions).toHaveLength(1);
+    expect(clearCount(term)).toBe(0);
   });
 
-  it("is never cut: where it does not fit whole it is not drawn or told, and the fallback takes the place", async () => {
-    const term = fakeTerminal(30, 60);
+  it("is painted for the message it was asked for even when that turn has ended, and told once it is drawn", async () => {
+    const term = fakeTerminal(30, 120);
     const { client, impressions, release } = watchingClient();
-    mount(term, {
-      client,
-      initialTask: "go",
-      sponsorDirect: asking(
-        {
-          supported: true,
-          lines: [],
-          fallbacks: [fallbackFor("top_bar")],
-          // 55 columns of copy, where 60 columns leave it 42.
-          gravity: { ...GRAVITY, text: "Northwind: free CI minutes for every open source project" },
-        },
-        [],
-      ),
-    });
-    await settle(300);
-    const out = plain(term.output());
-    expect(out).not.toContain("Northwind");
-    expect(lastFrame(term).some((r) => r.includes(FALLBACK.top_bar))).toBe(true);
+    let answer: (a: DirectAnswer) => void = () => {};
+    const slow = () => new Promise<DirectAnswer>((r) => (answer = r));
+    mount(term, { client, initialTask: "go", sponsorDirect: slow });
+    await settle(150);
     release();
     await settle(150);
-    expect(impressions).toEqual([]);
+    answer({ supported: true, lines: [], gravity: GRAVITY });
+    await settle(250);
+    expect(boxRows(lastFrame(term)).join("\n")).toContain(GRAVITY.headline);
+    expect(impressions).toEqual([GRAVITY.impressionPath]);
+  });
+
+  it("is replaced by the next message's ad, taken away by a booked line, and stays when nothing new comes", async () => {
+    const term = fakeTerminal(30, 120);
+    const { client, impressions, release } = watchingClient();
+    const SECOND: GravityCard = { ...GRAVITY, headline: "Builds in half the time", impressionPath: "/gravity/i/api.trygravity.ai/track/imp?p=two" };
+    const answers: DirectAnswer[] = [
+      { supported: true, lines: [], gravity: GRAVITY },
+      { supported: true, lines: [], gravity: SECOND },
+      { supported: true, lines: [], fallbacks: ALL_FALLBACKS },
+      { supported: true, lines: [booked("status_bar")] },
+    ];
+    const stdin = fakeStdin();
+    const contexts: Array<string | undefined> = [];
+    const ask = askingBox((n) => answers[n - 1]!, []);
+    mount(
+      term,
+      {
+        client,
+        initialTask: "go",
+        preferences: SHARING,
+        sponsorDirect: (f, c, sig, ctx, conv, box) => {
+          contexts.push(ctx);
+          return ask(f, c, sig, ctx, conv, box);
+        },
+      },
+      stdin,
+    );
+    const send = async (text: string) => {
+      release();
+      await settle(150);
+      stdin.send(text);
+      await settle(40);
+      stdin.send("\r");
+      await settle(300);
+    };
+    await settle(300);
+    expect(boxRows(lastFrame(term)).join("\n")).toContain(GRAVITY.headline);
+    await send("second");
+    expect(boxRows(lastFrame(term)).join("\n")).toContain(SECOND.headline);
+    expect(boxRows(lastFrame(term)).join("\n")).not.toContain(GRAVITY.headline);
+    // No new ad: the one on screen stays, and alone, so no fallback either.
+    await send("third");
+    expect(boxRows(lastFrame(term)).join("\n")).toContain(SECOND.headline);
+    expect(plain(term.output())).not.toContain(FALLBACK.top_bar);
+    // A booked line, in any place: the box goes.
+    await send("fourth");
+    expect(boxRows(lastFrame(term))).toEqual([]);
+    expect(plain(lastFrame(term).join("\n"))).toContain(BOOKED_TEXT);
+    release();
+    await settle(150);
+    // The first turn is the task the REPL opened with, which carries no typed line.
+    expect(contexts).toEqual([undefined, "second", "third", "fourth"]);
+    expect(impressions).toEqual([GRAVITY.impressionPath, SECOND.impressionPath]);
+  });
+
+  it("goes at the next message when no ad can come for it: the account does not share the message", async () => {
+    const term = fakeTerminal(30, 120);
+    const { client, release } = watchingClient();
+    const stdin = fakeStdin();
+    let n = 0;
+    let answer: (a: DirectAnswer) => void = () => {};
+    mount(
+      term,
+      {
+        client,
+        initialTask: "go",
+        sponsorDirect: () => {
+          n += 1;
+          if (n === 1) return Promise.resolve({ supported: true, lines: [], gravity: GRAVITY });
+          return new Promise<DirectAnswer>((r) => (answer = r));
+        },
+      },
+      stdin,
+    );
+    await settle(300);
+    expect(boxRows(lastFrame(term)).length).toBeGreaterThan(0);
+    release();
+    await settle(150);
+    stdin.send("again");
+    await settle(40);
+    stdin.send("\r");
+    await settle(200);
+    // Asked, not answered, and no typed message went: the box is already gone.
+    expect(n).toBe(2);
+    expect(boxRows(lastFrame(term))).toEqual([]);
+    answer({ supported: true, lines: [] });
+    release();
+    await settle(100);
+  });
+
+  it("goes with the conversation: /clear takes it away", async () => {
+    const term = fakeTerminal(30, 120);
+    const { client, release } = watchingClient();
+    const stdin = fakeStdin();
+    mount(term, { client, initialTask: "go", sponsorDirect: askingBox({ supported: true, lines: [], gravity: GRAVITY }, []) }, stdin);
+    await settle(300);
+    release();
+    await settle(200);
+    expect(boxRows(lastFrame(term)).length).toBeGreaterThan(0);
+    stdin.send("/clear");
+    await settle(60);
+    stdin.send("\r");
+    await settle(250);
+    expect(boxRows(lastFrame(term))).toEqual([]);
+  });
+
+  it("gives way to a dialog, and comes back after it without a second impression", async () => {
+    const term = fakeTerminal(30, 120);
+    const { client, impressions, release } = watchingClient();
+    const stdin = fakeStdin();
+    mount(term, { client, initialTask: "go", sponsorDirect: askingBox({ supported: true, lines: [], gravity: GRAVITY }, []) }, stdin);
+    await settle(300);
+    release();
+    await settle(200);
+    expect(boxRows(lastFrame(term)).length).toBeGreaterThan(0);
+    stdin.send("/model");
+    await settle(60);
+    stdin.send("\r");
+    await settle(250);
+    expect(boxRows(lastFrame(term))).toEqual([]);
+    stdin.send("\u001b");
+    await settle(250);
+    expect(boxRows(lastFrame(term)).join("\n")).toContain(GRAVITY.headline);
+    expect(impressions).toEqual([GRAVITY.impressionPath]);
+    expect(clearCount(term)).toBe(0);
+  });
+
+  it("is not asked for, and not drawn or told, where the terminal is too narrow or too short for it; the fallback takes the place", async () => {
+    for (const [height, width] of [
+      [30, BOX_MIN_COLS - 1],
+      [BOX_MIN_ROWS - 1, 120],
+    ] as const) {
+      const term = fakeTerminal(height, width);
+      const { client, impressions, release } = watchingClient();
+      const boxes: boolean[] = [];
+      mount(term, {
+        client,
+        initialTask: "go",
+        sponsorDirect: askingBox({ supported: true, lines: [], fallbacks: [fallbackFor("top_bar")], gravity: GRAVITY }, boxes),
+      });
+      await settle(300);
+      expect(boxes, `${height}x${width}`).toEqual([false]);
+      expect(plain(term.output())).not.toContain("Northwind");
+      expect(lastFrame(term).some((r) => r.includes(FALLBACK.top_bar))).toBe(true);
+      release();
+      await settle(150);
+      expect(impressions).toEqual([]);
+      expect(clearCount(term)).toBe(0);
+      for (const app of mounted.splice(0)) app.unmount();
+    }
+  });
+
+  it("never overflows the terminal, from the narrowest box to a wide one", async () => {
+    for (const [height, width] of [
+      [BOX_MIN_ROWS, BOX_MIN_COLS],
+      [BOX_MIN_ROWS, 60],
+      [24, 80],
+      [40, 200],
+    ] as const) {
+      const term = fakeTerminal(height, width);
+      const { client, release } = watchingClient();
+      mount(term, { client, initialTask: "go", sponsorDirect: askingBox({ supported: true, lines: [], gravity: GRAVITY }, []) });
+      await settle(300);
+      const box = boxRows(lastFrame(term));
+      expect(box.length, `${height}x${width}`).toBeGreaterThan(0);
+      for (const row of box) expect([...row].length, `${height}x${width}`).toBe(width);
+      release();
+      await settle(200);
+      expect(clearCount(term), `${height}x${width}`).toBe(0);
+      for (const app of mounted.splice(0)) app.unmount();
+    }
   });
 
   it("gives way to a booked line, even one in another place", async () => {
@@ -635,46 +841,25 @@ describe("the network's ad", () => {
     expect(impressions).toEqual([]);
   });
 
-  it("is a link to the gateway's click address where the terminal understands one", async () => {
+  it("links its headline and its button to the gateway's click address where the terminal understands one", async () => {
     process.env.FORCE_HYPERLINK = "1";
     const term = fakeTerminal(30, 120);
     mount(term, { initialTask: "go", sponsorDirect: asking({ supported: true, lines: [], gravity: GRAVITY }, []) });
     await settle(300);
-    expect(term.output()).toContain(`\u001b]8;;http://127.0.0.1:8787${GRAVITY.clickPath}\u0007`);
+    const open = `\u001b]8;;http://127.0.0.1:8787${GRAVITY.clickPath}\u0007`;
+    expect(term.output()).toContain(`${open}${GRAVITY.headline}`);
+    expect(term.output()).toContain(`${open} ${GRAVITY.cta} ↗ `);
     expect(clearCount(term)).toBe(0);
   });
 
-  it("prints the network's short address where the terminal cannot link, only when both fit whole", async () => {
+  it("prints the network's short address on its first row where the terminal cannot link", async () => {
     process.env.FORCE_HYPERLINK = "0";
     const withShort = { ...GRAVITY, shortUrl: "https://trygravity.ai/c/k3p9" };
-    const wide = fakeTerminal(30, 120);
-    mount(wide, { initialTask: "go", sponsorDirect: asking({ supported: true, lines: [], gravity: withShort }, []) });
-    await settle(300);
-    expect(lastFrame(wide).find((r) => r.includes(GRAVITY.text))).toContain(`${GRAVITY.text} · trygravity.ai/c/k3p9`);
-    for (const app of mounted.splice(0)) app.unmount();
-    // At 70 columns the line fits and the address does not: the line stays whole and alone.
-    const narrow = fakeTerminal(30, 70);
-    mount(narrow, { initialTask: "go", sponsorDirect: asking({ supported: true, lines: [], gravity: withShort }, []) });
-    await settle(300);
-    const row = lastFrame(narrow).find((r) => r.includes(GRAVITY.text));
-    expect(row).toBeTruthy();
-    expect(row).not.toContain("trygravity.ai/c");
-    expect(row).not.toContain("…");
-  });
-
-  it("is dropped, and never told, when the answer lands after the turn it was asked for", async () => {
     const term = fakeTerminal(30, 120);
-    const { client, impressions, release } = watchingClient();
-    let answer: (a: DirectAnswer) => void = () => {};
-    const slow = () => new Promise<DirectAnswer>((r) => (answer = r));
-    mount(term, { client, initialTask: "go", sponsorDirect: slow });
-    await settle(150);
-    release();
-    await settle(150);
-    answer({ supported: true, lines: [], gravity: GRAVITY });
-    await settle(200);
-    expect(plain(term.output())).not.toContain("Northwind");
-    expect(impressions).toEqual([]);
+    mount(term, { initialTask: "go", sponsorDirect: asking({ supported: true, lines: [], gravity: withShort }, []) });
+    await settle(300);
+    expect(boxRows(lastFrame(term))[1]).toMatch(/Ad {2}Northwind · northwind\.example +trygravity\.ai\/c\/k3p9 │$/);
+    expect(term.output()).not.toContain("\u001b]8;;");
   });
 
   it("is not asked for with the sponsored line switched off", async () => {
@@ -689,26 +874,48 @@ describe("the network's ad", () => {
 });
 
 describe("reading the network's ad", () => {
-  it("takes paths on the gateway only, and drops the whole ad when any part is wrong", () => {
-    const ok = { text: "Northwind: free CI", impression_path: "/gravity/api.trygravity.ai/track/imp?p=1", click_path: "/gravity/api.trygravity.ai/track/click?p=2", short_url: "https://trygravity.ai/c/x" };
-    expect(parseGravityLine({ gravity: ok })).toEqual({
-      text: "Northwind: free CI",
+  const ok = {
+    brand: "Northwind",
+    headline: "CI that waits for nobody",
+    body: "Free CI minutes.",
+    cta: "Try it free",
+    domain: "northwind.example",
+    impression_path: "/gravity/i/api.trygravity.ai/track/imp?p=1",
+    click_path: "/gravity/c/api.trygravity.ai/track/click?p=2",
+    short_url: "https://trygravity.ai/c/x",
+  };
+
+  it("reads the box's parts, and takes paths on the gateway only", () => {
+    expect(parseGravityCard({ gravity: ok })).toEqual({
+      brand: "Northwind",
+      headline: "CI that waits for nobody",
+      body: "Free CI minutes.",
+      cta: "Try it free",
+      domain: "northwind.example",
       impressionPath: ok.impression_path,
       clickPath: ok.click_path,
       shortUrl: ok.short_url,
     });
     // An address anywhere but the gateway's proxy is never fetched.
-    expect(parseGravityLine({ gravity: { ...ok, impression_path: "https://api.trygravity.ai/track/imp" } })).toBeUndefined();
-    expect(parseGravityLine({ gravity: { ...ok, impression_path: undefined } })).toBeUndefined();
-    expect(parseGravityLine({ gravity: { ...ok, text: "\u001b[2J" } })).toBeUndefined();
+    expect(parseGravityCard({ gravity: { ...ok, impression_path: "https://api.trygravity.ai/track/imp" } })).toBeUndefined();
+    expect(parseGravityCard({ gravity: { ...ok, impression_path: undefined } })).toBeUndefined();
     // A click address that is not the proxy's is left off; the ad stays.
-    expect(parseGravityLine({ gravity: { ...ok, click_path: "javascript:alert(1)" } })).toEqual({
-      text: ok.text,
-      impressionPath: ok.impression_path,
-      shortUrl: ok.short_url,
-    });
-    expect(parseGravityLine({ lines: [] })).toBeUndefined();
-    expect(parseGravityLine(null)).toBeUndefined();
+    expect(parseGravityCard({ gravity: { ...ok, click_path: "javascript:alert(1)" } })).not.toHaveProperty("clickPath");
+    expect(parseGravityCard({ lines: [] })).toBeUndefined();
+    expect(parseGravityCard(null)).toBeUndefined();
+  });
+
+  it("drops the whole ad when any part is wrong, and never reads the line it replaced", () => {
+    expect(parseGravityCard({ gravity: { ...ok, body: "\u001b[2J" } })).toBeUndefined();
+    expect(parseGravityCard({ gravity: { ...ok, body: undefined } })).toBeUndefined();
+    expect(parseGravityCard({ gravity: { ...ok, cta: "" } })).toBeUndefined();
+    expect(parseGravityCard({ gravity: { ...ok, headline: 42 } })).toBeUndefined();
+    expect(parseGravityCard({ gravity: { ...ok, domain: "evil.test/path" } })).toBeUndefined();
+    expect(parseGravityCard({ gravity: { ...ok, headline: "x".repeat(81) } })).toBeUndefined();
+    // The shape from before the box: one line, which the network declined.
+    expect(parseGravityCard({ gravity: { text: "Northwind: free CI", impression_path: ok.impression_path } })).toBeUndefined();
+    // Escapes are taken out of a part rather than drawn.
+    expect(parseGravityCard({ gravity: { ...ok, headline: "\u001b[31mRed\u001b[0m CI" } })?.headline).toBe("Red CI");
   });
 });
 

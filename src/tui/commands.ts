@@ -78,6 +78,10 @@ export const COMMANDS: SlashCommand[] = [
   { name: "bg", desc: "background commands the agent started" },
   { name: "mcp", desc: "MCP servers and their tools (approve: start one from this project)" },
   { name: "update", desc: "install the newest clixad version" },
+  // Whether the ad above the input box may be matched to the typed message.
+  // No `args` hint, for `/model`'s reason: `/ads` alone asks, and `/ads off`
+  // works typed in full.
+  { name: "ads", desc: "match the ad to your last message, or not" },
   { name: "exit", desc: "quit clixad" },
 ];
 

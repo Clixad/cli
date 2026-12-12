@@ -8,7 +8,7 @@ import type { CliConfig } from "./config.ts";
 import { VERSION } from "./version.ts";
 import { parseTaskShape, type TaskShape } from "./estimate.ts";
 import type { AdFormat } from "./sponsor/formats.ts";
-import { parseDirectLines, parseFallbackLines, parseGravityLine, parseMeasure, type DirectAnswer, type LinkMode } from "./sponsor/direct.ts";
+import { parseDirectLines, parseFallbackLines, parseGravityCard, parseMeasure, parseServiceCard, type DirectAnswer, type LinkMode, type ServiceCard } from "./sponsor/direct.ts";
 import {
   EdgeBlockedError,
   EdgeOutageError,
@@ -320,6 +320,15 @@ export function streakLabel(streak: StreakInfo): string | null {
   return `daily streak: ${where} · +${n(streak.credits)} credits${next}`;
 }
 
+/**
+ * Today's streak for the banner, one short row (2026-12-11): "streak 3/7 ·
+ * free +600". Only on the day's claim, like the line it replaced.
+ */
+export function streakFact(streak: StreakInfo): string | null {
+  if (!streak.claimed || streak.length <= 0 || streak.day <= 0) return null;
+  const amount = streak.credits.toLocaleString("en-US");
+  return `streak ${streak.day}/${streak.length} · ${streak.freeAllowance ? `free +${amount}` : `+${amount} credits`}`;
+}
 
 /**
  * The referral summary as plain lines, written once for both surfaces that draw
@@ -472,6 +481,35 @@ export interface AccountSettings {
   name: string | null;
   instructions: string | null;
   sponsorLine: boolean | null;
+  /**
+   * The answer to the question about the ad matched to what is typed, which
+   * the free daily allowance needs a yes to: true, false, or null for not
+   * answered yet, which shares nothing.
+   */
+  adContext: boolean | null;
+  /** Whether this account can be shown the network's ad at all. False from an older gateway. */
+  adNetwork: boolean;
+  /** Whether the agent may offer the network's sponsored suggestions in the terminal. False from an older gateway. */
+  services: boolean;
+  /** When the question was last shown to this account, in ms; null for never. */
+  adAskedAt: number | null;
+  /** False after "Decline, and don't ask again". */
+  adAskAgain: boolean;
+  /**
+   * Where the account stands on free use under that rule; null from a gateway
+   * that does not send it, which asks nothing.
+   */
+  freeUse: FreeUse | null;
+}
+
+/** Whether the free daily allowance needs the yes, and is open now (`/v1/account/settings`). */
+export interface FreeUse {
+  /** The rule has started. */
+  required: boolean;
+  /** The free daily allowance is open to this account now. */
+  allowed: boolean;
+  /** For an account opened before the rule and without a yes: until when it keeps free use, in ms. */
+  transitionUntil: number | null;
 }
 
 /** The settings body, field by field; anything malformed reads as unset. */
@@ -489,7 +527,27 @@ export function parseAccountSettings(body: unknown): AccountSettings | null {
     name: str(b.name),
     instructions: str(b.instructions),
     sponsorLine: typeof b.sponsor_line === "boolean" ? b.sponsor_line : null,
+    adContext: typeof b.ad_context === "boolean" ? b.ad_context : null,
+    adNetwork: b.ad_network === true,
+    services: (b.sponsored_services as { terminal?: unknown } | null | undefined)?.terminal === true,
+    adAskedAt: dateMs(b.ad_context_asked_at),
+    adAskAgain: b.ad_context_ask_again !== false,
+    freeUse: freeUseOf(b.free_use),
   };
+}
+
+/** An ISO date as ms, or null for anything else. */
+function dateMs(v: unknown): number | null {
+  if (typeof v !== "string") return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function freeUseOf(raw: unknown): FreeUse | null {
+  if (!raw || typeof raw !== "object") return null;
+  const f = raw as { required?: unknown; allowed?: unknown; transition_until?: unknown };
+  if (typeof f.required !== "boolean" || typeof f.allowed !== "boolean") return null;
+  return { required: f.required, allowed: f.allowed, transitionUntil: dateMs(f.transition_until) };
 }
 
 export interface StreakInfo {
@@ -662,6 +720,26 @@ export interface WalletInfo {
      * first one with turns left.
      */
     recommended?: string;
+    /**
+     * Set when the free daily allowance needs this account's yes to the ad
+     * matched to what it types and has not had it (2026-12-06): what is
+     * left is then only what surveys and the streak added earlier.
+     */
+    consent_needed?: boolean;
+    /**
+     * The figures hold only where the ad is shown while the model works
+     * (2026-12-07): this REPL reads them as nothing once its sponsored line
+     * cannot be drawn (`freeOnSurface`).
+     */
+    with_ad?: boolean;
+    /** This request came from where no ad is shown, so every figure is 0. */
+    ad_needed?: boolean;
+    /**
+     * The output a free call's estimate counts (2026-12-07): the gateway
+     * serves a call free only while what is left covers its input and this
+     * much output (`freeCallFits`).
+     */
+    call_output_tokens?: number;
   };
   /**
    * Whether premium models are open to this account. Sent only when asked for
@@ -1015,6 +1093,12 @@ export class PaywallError extends Error {
     readonly rewardedAd: { credits: number; leftToday: number } | null = null,
     /** Why this account has less free usage than others, in the gateway's words; null for nearly everybody. */
     readonly freeNote: string | null = null,
+    /**
+     * The free daily allowance would have served this turn with the account's
+     * yes to the ad matched to what it types (`ad_consent`, 2026-12-06). False
+     * from an older gateway and whenever a yes would not have helped.
+     */
+    readonly adConsentNeeded: boolean = false,
   ) {
     super("Out of credits");
     this.name = "PaywallError";
@@ -1202,6 +1286,7 @@ interface PaywallBody {
   own_survey?: unknown;
   rewarded_ad?: unknown;
   free_note?: unknown;
+  ad_consent?: unknown;
 }
 
 function paywallError(body: PaywallBody): PaywallError {
@@ -1216,6 +1301,7 @@ function paywallError(body: PaywallBody): PaywallError {
     // The same shape, `{ credits, left_today }`, and the same defensive read.
     ownSurveyOffer(body.rewarded_ad),
     typeof body.free_note === "string" && body.free_note ? safeDetail(body.free_note) : null,
+    typeof body.ad_consent === "object" && body.ad_consent !== null && (body.ad_consent as { needed?: unknown }).needed === true,
   );
 }
 
@@ -1420,6 +1506,9 @@ export async function gatewayFetch(url: string | URL, init?: RequestInit): Promi
  */
 export const CLIENT_HEADER = "X-Clixad-Client";
 
+/** Says this process shows the ad while the model works; see `setAdSurface`. */
+export const AD_SURFACE_HEADER = "X-Clixad-Ad-Surface";
+
 function withClientHeader(init?: RequestInit): RequestInit {
   const value = `cli/${VERSION}`;
   const headers = init?.headers;
@@ -1544,12 +1633,30 @@ export class GatewayClient {
    */
   private chatTransport: "json" | "encoded" = "json";
 
+  /**
+   * Whether this process shows the ad while the model works, asked afresh for
+   * every request: the REPL with the sponsored line on and room for it says
+   * `terminal`; `clixad -p`, the one-shot commands and a REPL whose line is
+   * off say nothing. The gateway's free allowance comes with that ad, so it
+   * serves a request without the header from credits.
+   */
+  private adSurface: () => "terminal" | null = () => null;
+
+  /** Set by the REPL, which knows whether its sponsored line can be drawn. */
+  setAdSurface(read: () => "terminal" | null): void {
+    this.adSurface = read;
+  }
+
   private headers(auth = true): Record<string, string> {
     const h: Record<string, string> = { "Content-Type": "application/json" };
     if (auth) {
       if (!this.config.token) throw new AuthError();
       h.Authorization = `Bearer ${this.config.token}`;
     }
+    // Said on every request, `none` where no ad is shown (2026-12-07): a CLI
+    // from before the ad says nothing, and the gateway tells it to update
+    // rather than to switch its sponsored line on.
+    h[AD_SURFACE_HEADER] = this.adSurface() ?? "none";
     return h;
   }
 
@@ -1991,24 +2098,63 @@ export class GatewayClient {
    * failure (a timeout, a 429, a 5xx, a malformed body) is simply "nothing
    * booked" this time.
    *
-   * `gravity=1` says this CLI can draw a network ad by the rules that come
-   * with it (alone on screen, never cut), so the gateway may ask for one when
-   * nothing is booked. A CLI without it is never asked an ad for.
+   * `gravity=2` says this CLI can draw a network ad as the box above the
+   * input, by the rules that come with it (alone on screen, never cut), so
+   * the gateway may ask for one when nothing is booked. It goes only where
+   * the box fits the terminal now (`box`): a CLI without it, or one that says
+   * `gravity=1` (it could only draw the line the network declined), is never
+   * asked an ad for.
+   *
+   * `context` is the message typed for this turn, already through
+   * `redactAdContext`, and only where the account shares it (`/ads`). The
+   * network matches its ad to it; without it no network ad is asked for.
+   * `conversation` goes with it: the session's id, which the gateway turns
+   * into the network's session id (a keyed hash), so the network's limits
+   * count per conversation. It is never sent without `context`.
    */
-  async directSponsor(formats: readonly AdFormat[], cols: number, signal?: AbortSignal): Promise<DirectAnswer> {
+  /**
+   * Ask for a sponsored suggestion for a service, by the agent's description
+   * of the need, in the conversation it belongs to. Null for nothing to show
+   * and for every failure: no suggestion is always a fine answer.
+   */
+  async suggestService(query: string, conversation: string, signal?: AbortSignal): Promise<ServiceCard | null> {
     try {
-      const res = await gatewayFetch(`${this.config.gatewayUrl}/v1/sponsor/direct?gravity=1`, {
+      const res = await gatewayFetch(`${this.config.gatewayUrl}/v1/sponsor/service`, {
         method: "POST",
         headers: this.headers(),
         ...(signal ? { signal } : {}),
-        body: JSON.stringify({ formats, cols }),
+        body: JSON.stringify({ query, conversation, surface: "terminal" }),
+      });
+      if (!res.ok) return null;
+      return parseServiceCard(await res.json()) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async directSponsor(
+    formats: readonly AdFormat[],
+    cols: number,
+    signal?: AbortSignal,
+    context?: string,
+    conversation?: string,
+    box?: boolean,
+  ): Promise<DirectAnswer> {
+    try {
+      const res = await gatewayFetch(`${this.config.gatewayUrl}/v1/sponsor/direct${box ? "?gravity=2" : ""}`, {
+        method: "POST",
+        headers: this.headers(),
+        ...(signal ? { signal } : {}),
+        body: JSON.stringify(
+          context ? { formats, cols, context, ...(conversation ? { conversation } : {}) } : { formats, cols },
+        ),
       });
       if (res.status === 404) return { supported: false, lines: [] };
       if (!res.ok) return { supported: true, lines: [], failed: true };
       const body = await res.json();
       const fallbacks = parseFallbackLines(body);
       const measure = parseMeasure(body);
-      const gravity = parseGravityLine(body);
+      const gravity = parseGravityCard(body);
       return {
         supported: true,
         lines: parseDirectLines(body),

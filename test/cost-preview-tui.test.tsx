@@ -90,8 +90,9 @@ describe("when the REPL opens", () => {
     const view = render(<App client={stubClient(w)} config={config()} wallet={w} />);
     await tick();
     const frame = strip(view.lastFrame()!);
-    expect(frame).toContain("5 models are free today");
-    expect(frame).toContain("/model switches");
+    // In the banner, beside the balance, since 2026-12-11; not a line under it.
+    expect(frame).toMatch(/│ 5 free models · \/model\s+│/);
+    expect(frame).not.toContain("5 models are free today");
     view.unmount();
   });
 

@@ -43,8 +43,10 @@ import { App, ASK_HINT, BUY_HINT, PLAN_HINT, RESIZE_REDRAW_MS, statusLine } from
 import { pickHint } from "../src/tui/views.tsx";
 import type { CliConfig } from "../src/config.ts";
 import type { ChatMessage, ChatOptions, ChatTurn, GatewayClient, WalletInfo } from "../src/client.ts";
-import { BANNER_TIPS, compactBanner, MIN_BANNER_WIDTH, visibleLength, welcomeBanner } from "../src/banner.ts";
+import { BANNER_TIPS, compactBanner, MIN_BANNER_WIDTH, NARROW_DUCK_MIN_WIDTH, visibleLength, welcomeBanner } from "../src/banner.ts";
+import { INIT_TIP } from "../src/context.ts";
 import { AD_MIN_COLS, SPONSOR_MARKER } from "../src/sponsor/render.ts";
+import { BOX_MIN_COLS, BOX_MIN_ROWS } from "../src/sponsor/box.ts";
 import type { DirectAnswer } from "../src/sponsor/direct.ts";
 
 const config: CliConfig = {
@@ -727,6 +729,15 @@ describe("the welcome banner", () => {
     });
   }
 
+  it("shows every tip whole in the narrow box, from where the duck stands beside it", () => {
+    for (const tip of [...BANNER_TIPS, INIT_TIP]) {
+      for (const cols of [NARROW_DUCK_MIN_WIDTH, NARROW_DUCK_MIN_WIDTH - 1, 40]) {
+        const text = compactBanner({ model: "m", balance: 1, adsToday: 0, earnedUsdToday: 0, maxRewardUsd: 0, cwd: "/tmp", version: "v0", width: cols, tip });
+        expect(text.replace(/\x1b\[[0-9;]*m/g, "")).toContain(`◆ ${tip.key} ${tip.desc}`);
+      }
+    }
+  });
+
   it("fits every tip, at every narrow width", () => {
     for (let tipIndex = 0; tipIndex < BANNER_TIPS.length; tipIndex++) {
       for (const cols of [65, 50, 40, 30, 24]) {
@@ -905,17 +916,18 @@ describe("a permission dialog with a very long summary", () => {
  * whose width the test actually controls.
  *
  * Two fences, answering two different failures. The ask refuses first: a
- * place the terminal cannot hold is never named to the gateway. The fill
- * refuses second, because the terminal can narrow while the request is in
- * flight, and a line that arrives with nowhere to go was not seen, so it is
- * neither painted nor told.
+ * place the terminal cannot hold is never named to the gateway, and the
+ * network's ad, a box since 2026-12-10, is not asked for where the box does
+ * not fit. The fill refuses second, because the terminal can narrow while the
+ * request is in flight, and an ad that arrives with nowhere to go was not
+ * seen, so it is neither painted nor told.
  */
 describe("an advertisement that will not fit", () => {
-  const AD = "Acme Deploys — ship on Friday";
+  const AD = "Deploy previews for every pull request.";
   const withAd: DirectAnswer = {
     supported: true,
     lines: [],
-    gravity: { text: AD, impressionPath: "/gravity/api.trygravity.ai/track/imp?p=1" },
+    gravity: { brand: "Acme", headline: "Ship on Friday", body: AD, cta: "Try it", impressionPath: "/gravity/i/api.trygravity.ai/track/imp?p=1" },
   };
 
   /** A client that hangs mid-turn and records every impression told. */
@@ -967,24 +979,34 @@ describe("an advertisement that will not fit", () => {
     expect(told).toEqual([]);
   });
 
-  it("is asked for, and shown whole, one column wider", async () => {
-    const term = fakeTerminal(24, AD_MIN_COLS);
-    const { client, release } = watchingClient();
-    let asks = 0;
-    mount(term, {
-      client,
-      initialTask: "go",
-      sponsorDirect: async () => {
-        asks++;
-        return withAd;
-      },
-    });
-    await settle(250);
+  it("is asked for without the box one column wider, and with it, shown whole, where the box fits", async () => {
+    for (const [height, width, box] of [
+      [BOX_MIN_ROWS, AD_MIN_COLS, false],
+      [BOX_MIN_ROWS, BOX_MIN_COLS - 1, false],
+      [BOX_MIN_ROWS, BOX_MIN_COLS, true],
+    ] as const) {
+      const term = fakeTerminal(height, width);
+      const { client, release } = watchingClient();
+      const asks: boolean[] = [];
+      mount(term, {
+        client,
+        initialTask: "go",
+        sponsorDirect: async (_f, _c, _s, _ctx, _conv, fits) => {
+          asks.push(fits === true);
+          return withAd;
+        },
+      });
+      await settle(250);
 
-    expect(asks).toBe(1);
-    expect(plain(term.output())).toContain(AD); // whole, not cut
-    release();
-    await settle(120);
+      expect(asks, String(width)).toEqual([box]);
+      // Whole, not cut, or not at all.
+      if (box) for (const word of AD.split(" ")) expect(plain(term.output())).toContain(word);
+      else expect(plain(term.output())).not.toContain("Ship on Friday");
+      expect(clearCount(term)).toBe(0);
+      release();
+      await settle(120);
+      for (const app of mounted.splice(0)) app.unmount();
+    }
   });
 
   it("is dropped rather than told when the terminal narrows mid-flight", async () => {
@@ -998,13 +1020,13 @@ describe("an advertisement that will not fit", () => {
     await settle(150);
 
     // Wide enough when the request went out; too narrow when it lands.
-    term.resize(24, AD_MIN_COLS - 1);
+    term.resize(24, BOX_MIN_COLS - 1);
     await settle(80);
     term.clear();
     land(withAd);
     await settle(200);
 
-    expect(plain(term.output())).not.toContain(AD);
+    expect(plain(term.output())).not.toContain("Ship on Friday");
     release();
     await settle(200);
     expect(told).toEqual([]);

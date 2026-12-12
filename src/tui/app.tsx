@@ -35,6 +35,7 @@ import {
   shortfallHeadline,
   redeemMessage,
   referLines,
+  streakFact,
   streakLabel,
   type FeedbackReport,
   type ChatMessage,
@@ -69,7 +70,20 @@ import { TodoList } from "../todos.ts";
 import { shells } from "../shells.ts";
 import { gatewayName, saveConfig, saveEffort, type CliConfig } from "../config.ts";
 import { CREDIT_MODEL_NOTICE_ID, creditModelNotice, withNoticeSeen } from "../announcements.ts";
-import { preferencesInstruction, sponsorPreference, type TurnPreferences } from "../preferences.ts";
+import {
+  AD_CONSENT_CHOICES,
+  AD_CONSENT_LINES,
+  AD_CONSENT_TITLE,
+  AD_CONSENT_WORDS,
+  NO_PREFERENCES,
+  adConsentDue,
+  preferencesInstruction,
+  shareAdContext,
+  sponsorPreference,
+  turnPreferences,
+  type TurnPreferences,
+} from "../preferences.ts";
+import { redactAdContext } from "../sponsor/context.ts";
 import { effortLabel, effortRaised, effortsOf, parseEffortArg, resolveEffort, savedEffort } from "../effort.ts";
 import { DEFAULT_MAX_STEPS, earlyStopLines, maxStepsOf, parseStepsArg, stepsSummary } from "../steps.ts";
 import { TERMS_NOTICE, TERMS_URL, parseLoginArgs, performLogin } from "../login.ts";
@@ -89,7 +103,8 @@ import {
   usageEvent,
   type AgentEvent,
 } from "../agent.ts";
-import { collectContext, INIT_HINT, INIT_PROMPT, shouldSuggestInit } from "../context.ts";
+import { collectContext, INIT_HINT, INIT_PROMPT, INIT_TIP, shouldSuggestInit } from "../context.ts";
+import { homedir } from "node:os";
 import { expandMentions, MAX_MENTION_CHARS } from "../mentions.ts";
 import { mentionRoom } from "../room.ts";
 import {
@@ -108,10 +123,20 @@ import {
   rowTaskHint,
   shortCredits,
   spendOn,
+  freeCallFits,
   taskHint,
   taskVerdict,
 } from "../estimate.ts";
-import { freeHelpLine, freeTierNotice, HOW_IT_WORKS, walletSummaryLines, webSearchCostLine, type FreeTier } from "../free-tier.ts";
+import {
+  freeHelpLine,
+  freeOnSurface,
+  freeTierNotice,
+  freeTierStart,
+  HOW_IT_WORKS,
+  walletSummaryLines,
+  webSearchCostLine,
+  type FreeTier,
+} from "../free-tier.ts";
 import { contextTokensFor } from "../kimi.ts";
 import { openBrowser } from "../browser.ts";
 import { VERSION, VERSION_LABEL } from "../version.ts";
@@ -153,11 +178,19 @@ import {
   shortLinkText,
   type DirectAnswer,
   type DirectLine,
-  type GravityLine,
+  type GravityCard,
   type LinkMode,
   type ServedDirectLine,
+  type ServiceCard,
 } from "../sponsor/direct.ts";
 import { placeKey, VisibilityClock } from "../sponsor/visibility.ts";
+import {
+  adBox as layoutAdBox,
+  adBoxFits,
+  BOX_MIN_FREE_ROWS,
+  serviceFits,
+  type AdBoxLayout,
+} from "../sponsor/box.ts";
 import { hyperlinksEnabled, osc8 } from "../sponsor/hyperlink.ts";
 import {
   adColorEnabled,
@@ -167,7 +200,6 @@ import {
   sidebarCard,
   sponsorEnabled,
   sponsorRow,
-  wholeAdRow,
   type SponsorOrigin,
   type SponsorRow,
 } from "../sponsor/render.ts";
@@ -177,7 +209,7 @@ import { applySuggestion, findToken, MAX_SUGGESTIONS, suggest, type Suggestion }
 import { renderMarkdown, renderMarkdownState, type MdState } from "./markdown.ts";
 import { splitStable, trimLeadingBlankLines } from "./stream.ts";
 import { diffTint, renderDiffRows, type DiffView } from "../diff.ts";
-import { askWords, headText, presentResult, toolHead, type Presented } from "./present.ts";
+import { askWords, headText, HIDDEN_TOOLS, presentResult, toolHead, type Presented } from "./present.ts";
 import { replayItems, shellNote } from "./replay.ts";
 import {
   assistantBlock,
@@ -192,6 +224,7 @@ import {
   lineCount,
   MANGO,
   MANGO_BRIGHT,
+  AdBoxView,
   AD_MARK,
   AD_TEXT,
   MODE_STYLE,
@@ -586,7 +619,16 @@ export interface AppProps {
    * network ad without a key, so a booked line, a hold, a network ad and their
    * reports are only reachable from a test through here.
    */
-  sponsorDirect?: ((formats: readonly AdFormat[], cols: number, signal?: AbortSignal) => Promise<DirectAnswer>) | undefined;
+  sponsorDirect?:
+    | ((
+        formats: readonly AdFormat[],
+        cols: number,
+        signal?: AbortSignal,
+        context?: string,
+        conversation?: string,
+        box?: boolean,
+      ) => Promise<DirectAnswer>)
+    | undefined;
   /**
    * Tell the gateway a network ad was drawn, instead of
    * `client.networkImpression`. A seam for `sponsorDirect`'s reason: what has
@@ -672,6 +714,11 @@ const VALVE_HELP_ROW = "\u0000valve-help";
 
 /** The premium chooser's "buy a pack" row, `EARN_ROW`'s rule for `EARN_ROW`'s reason. */
 const BUY_ROW = "\u0000buy";
+/** The paywall chooser's row that puts the question about the ad (free use needs its yes). */
+const CONSENT_ROW = "\u0000ad-consent";
+
+/** How the REPL came to put the question about the ad matched to what is typed. */
+type AdConsentAsk = "start" | "again" | "row" | "ads";
 
 interface Picker {
   title: string;
@@ -693,6 +740,12 @@ interface Picker {
    * sentence when it refused, which takes the subtitle's place.
    */
   onDelete?: (item: PickerItem) => string | undefined;
+  /**
+   * A question nothing may answer by default: it opens with no row selected,
+   * enter waits for a choice and esc does not close it. Only the question
+   * about the ad when the REPL opens, which free use waits on.
+   */
+  required?: boolean;
 }
 
 /** What the picker's subtitle says between the two presses of `d`. */
@@ -717,6 +770,10 @@ export function App({
   const { exit } = useApp();
   // The account's name and instructions, said to the model on every turn.
   const preferencesText = preferencesInstruction(preferences);
+  // What `/ads` decides, read by each turn's ad request. A ref, `modelRef`'s
+  // rule: `/ads` changes it in the middle of a session and the next turn has
+  // to see the change, not the render's copy.
+  const adPrefsRef = useRef<TurnPreferences | undefined>(preferences);
   // Ink's own writer: it erases the live frame, emits the string, and repaints.
   // Writing an escape straight to `process.stdout` instead would leave ink
   // erasing lines that are no longer where it thinks they are.
@@ -724,6 +781,37 @@ export function App({
   const idRef = useRef(1);
   const { rows, cols } = useTerminalSize();
   const root = process.cwd();
+  const contextRef = useRef(collectContext(root));
+
+  // What the REPL says as it opens, decided once (2026-12-11): good news goes
+  // into the banner (the free turns, today's streak, the files loaded, the
+  // /init tip), and only what needs doing is a line under it. It used to be
+  // up to five lines under the banner on every start.
+  const startRef = useRef<{ facts: string[]; freeNotice?: string; initTip: boolean; context?: string } | null>(null);
+  if (!startRef.current) {
+    const adShown =
+      sponsorEnabled({ isTTY: stdout.isTTY, env: process.env, configEnabled: sponsorPreference(config, preferences) }) &&
+      adBoxFits(cols, rows);
+    const free = freeTierStart({
+      model: config.model,
+      balance: wallet?.balance ?? 0,
+      // As they hold here: free use comes with the ad, and where none can be
+      // drawn the REPL says so instead of a turn count.
+      free: freeOnSurface(wallet?.free_tier, adShown),
+      cheapestPackUsd: client.premiumUnlockUsd,
+    });
+    const streakRow = streak ? streakFact(streak) : null;
+    const files = contextRef.current.files.map((f) =>
+      f.startsWith(`${root}/`) || f.startsWith(`${root}\\`) ? f.slice(root.length + 1) : f.replace(homedir(), "~"),
+    );
+    startRef.current = {
+      facts: [free.fact, streakRow].filter((f): f is string => Boolean(f)),
+      ...(free.notice ? { freeNotice: free.notice } : {}),
+      initTip: Boolean(initHint?.returning),
+      ...(files.length ? { context: files.join(", ") } : {}),
+    };
+  }
+  const start = startRef.current;
 
   const [entries, setEntries] = useState<Entry[]>(() => {
     // Drawn at whatever width the session is drawn at: the width ink is laying
@@ -743,6 +831,9 @@ export function App({
       cwd: process.cwd(),
       version: VERSION_LABEL,
       tipIndex: Math.floor(Math.random() * 1_000),
+      ...(start.initTip ? { tip: INIT_TIP } : {}),
+      facts: start.facts,
+      ...(start.context ? { context: start.context } : {}),
     };
     const draw = (width: number) => (width >= MIN_BANNER_WIDTH ? welcomeBanner : compactBanner)({ ...opts, width });
     return [{ id: 0, kind: "banner", text: draw(cols), draw }];
@@ -821,7 +912,9 @@ export function App({
    * `undefined` means this gateway said nothing about a free tier, which is not
    * the same as an empty allowance: nothing free is advertised at all.
    */
-  const [freeTier, setFreeTier] = useState(wallet?.free_tier);
+  // As the gateway last answered; `freeTier`, below, is what holds where this
+  // REPL is now (`freeOnSurface`).
+  const [freeTierRead, setFreeTier] = useState(wallet?.free_tier);
   const [model, setModel] = useState(config.model);
   /**
    * The `/effort` setting per model, for what is drawn. A turn reads it from
@@ -943,7 +1036,6 @@ export function App({
   // the line, for every terminal, where the gateway's address is short enough.
   // `linkRequired` marks a booked line whose printed address is the only way
   // to open it (a terminal without links): the copy gives way to the address.
-  // `whole` marks the network's ad, which is drawn whole or not at all.
   const [sponsor, setSponsor] = useState<{
     text: string;
     origin: SponsorOrigin;
@@ -951,8 +1043,24 @@ export function App({
     link?: string;
     linkText?: string;
     linkRequired?: boolean;
-    whole?: boolean;
   } | null>(null);
+  // The network's ad: a box above the input (`sponsor/box.ts`), in the top
+  // bar's place and alone. Unlike the lines it does not go when the turn
+  // does: it stays above the input until the next message brings another ad
+  // or a booked line, or the conversation, the consent or the sponsored line
+  // goes. `link` is the click address made absolute against the gateway;
+  // `short` the network's short address, kept for a terminal that cannot link.
+  const [netAd, setNetAdState] = useState<{ card: GravityCard; id: string; link?: string; short?: string } | null>(null);
+  const netAdRef = useRef(netAd);
+  const setNetAd = useCallback((next: typeof netAd) => {
+    netAdRef.current = next;
+    setNetAdState(next);
+  }, []);
+  // The network's sponsored suggestion for this turn (`suggest_service`): at
+  // most one asked for a turn, drawn as a card after the answer, never inside
+  // it. Null where this turn may not offer one. A late answer is drawn only
+  // while its turn is still the last one and ended with an answer.
+  const serviceRef = useRef<{ asked: boolean; ended: boolean; drawn: boolean; card?: ServiceCard | null } | null>(null);
   // The other two formats. Advertisements only (there is no house card and no
   // house status bar, so an empty slot is simply not drawn) and, like the top
   // bar, only for the model call they were asked for.
@@ -1008,7 +1116,6 @@ export function App({
   // The burn rate divides by elapsed minutes, so using the session's original
   // start made a conversation resumed a day later report ~0 cr/min forever.
   const runStartedAtRef = useRef(Date.now());
-  const contextRef = useRef(collectContext(root));
   const catalogRef = useRef<ModelInfo[]>([]);
   /**
    * Bumped when the catalog first arrives. The ref is what callbacks read; this
@@ -1086,7 +1193,7 @@ export function App({
   // The task the paywall interrupted, with whatever was attached to it. The
   // images travel with it because a retry that silently dropped the screenshot
   // the question was about would answer a different question.
-  const pendingTaskRef = useRef<{ task: string; images: ImageAttachment[] } | null>(null);
+  const pendingTaskRef = useRef<{ task: string; images: ImageAttachment[]; typed?: string | undefined } | null>(null);
   /**
    * What the gateway said was free at the moment the paywall fired.
    *
@@ -1098,6 +1205,8 @@ export function App({
    * that announces it and the key that spends it.
    */
   const pendingFreeRef = useRef<FreeAlternative[]>([]);
+  /** The refused turn would have been free with the yes to the ad (`PaywallError.adConsentNeeded`). */
+  const pendingAdConsentRef = useRef(false);
   /** What an offer paid according to the last refusal — the wall row's figure. */
   const pendingGrantRef = useRef(0);
   /** The balance the refusal reported, so the chooser can say "not enough" rather than "out". */
@@ -1292,10 +1401,14 @@ export function App({
   // The same for a fallback line, drawn where nothing else was. Reported to a
   // route of its own, only to be counted: it earns nothing.
   const pendingFallbackRef = useRef(new Map<AdFormat, { call: number; serveToken: string; drawnId: string }>());
-  // The network's ad in the top bar this turn. Its impression is told to the
-  // gateway the moment the frame first draws it, once (`fired`), which is
-  // what the network counts an impression as. It earns nobody anything.
-  const pendingGravityRef = useRef<{ call: number; drawnId: string; path: string; fired: boolean } | null>(null);
+  // The network's ad on screen. Its impression is told to the gateway the
+  // moment a frame first draws it, once (`fired`), which is what the network
+  // counts an impression as, whenever that frame comes (a dialog up when it
+  // arrived holds it back). It earns nobody anything.
+  const boxImpressionRef = useRef<{ id: string; path: string; fired: boolean } | null>(null);
+  // One step per message sent: the network's ad is painted for the message it
+  // was asked for and no other, even after that message's turn has ended.
+  const adAskRef = useRef(0);
   // False once a gateway has answered 404 to the ask: an older gateway that
   // will not know the route for the rest of this session either.
   const directSupportedRef = useRef(true);
@@ -1330,6 +1443,8 @@ export function App({
    */
   const colsRef = useRef(cols);
   colsRef.current = cols;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
   /**
    * Whether a dialog is on screen, for a fill that lands while one is.
    *
@@ -1548,8 +1663,6 @@ export function App({
     // commands leave this unset, and their stdout stays clean for a pipe.
     client.onNotice = (text) => push({ kind: "notice", tone: "warn", text });
     for (const text of notices ?? []) push({ kind: "notice", tone: "warn", text: `  ${text}` });
-    const files = contextRef.current.files;
-    if (files.length) push({ kind: "notice", text: `  context: ${files.join(", ")}` });
     // Said only when opening the REPL is what granted it. The claim is
     // idempotent per UTC day and three surfaces make it, so announcing the state
     // rather than the event would report the same 400 credits every time
@@ -1571,43 +1684,23 @@ export function App({
     const announce = creditModelNotice(config, streak, Boolean(newAccount));
     if (announce.text) push({ kind: "notice", tone: "good", text: `  ${announce.text}` });
     if (announce.markSeen) saveConfig(withNoticeSeen(config, CREDIT_MODEL_NOTICE_ID));
-    const streakLine = streak && streak.claimed ? streakLabel(streak) : null;
-    if (streakLine) push({ kind: "notice", tone: "good", text: `  ${streakLine}` });
-    // The free models, on every start, because this is where most people never
-    // found them: `/model` marked the free rows, but only for somebody who opened
-    // it. One line, and a different one each day since the turn count moves.
-    // Silent on a gateway with no free tier and on a paused one.
-    const freeLine = freeTierNotice({
-      model: config.model,
-      balance: wallet?.balance ?? 0,
-      free: wallet?.free_tier,
-      cheapestPackUsd: client.premiumUnlockUsd,
-    });
-    if (freeLine) {
-      push({ kind: "notice", tone: (wallet?.balance ?? 0) <= 0 ? "warn" : "good", text: `  ${freeLine}` });
-    }
-    // Somebody coming back to a project with no instruction file: this is the
-    // session that pays to rediscover the layout, and the next one need not.
-    if (initHint?.returning) {
-      initHintedRef.current = true;
-      push({ kind: "notice", text: `  ${INIT_HINT}` });
-    }
+    // The streak, the free turns and the /init tip are in the banner now
+    // (`startRef`). What is left here is what somebody has to act on: an empty
+    // balance, and where the free turns are on another model.
+    if (start.freeNotice) push({ kind: "notice", tone: "warn", text: `  ${start.freeNotice}` });
+    // Somebody coming back to a project with no instruction file: the banner's
+    // tip is /init, and it is not said again after a few turns.
+    if (start.initTip) initHintedRef.current = true;
     client
       .models()
       .then((m) => {
         catalogRef.current = m;
         setCatalogArrived((n) => n + 1);
         searchRef.current = client.capabilities?.web_search === true;
-        // A free model charges nothing for its calls and still charges for a
-        // search, which is the part people missed. Said under the free line
-        // when the REPL opened with one, on a free model with search on.
-        const onFree = m.find((x) => x.id === modelRef.current)?.free === true;
-        const searchLine =
-          searchRef.current && freeLine && onFree ? webSearchCostLine(client.webSearchCredits, true) : undefined;
-        if (searchLine) {
-          searchCostToldRef.current = true;
-          push({ kind: "notice", text: `  ${searchLine}` });
-        }
+        // What a web search costs is said at the first search of a session,
+        // on the search's own row and in /help, rather than at every start
+        // (2026-12-11): at the start it was one more line about something
+        // that may not happen in the session at all.
         // An installed CLI never heard about a release until now: npm pins the
         // version of the day it was installed. One line, when there is
         // something newer, and nothing otherwise. The command is the one that
@@ -1719,6 +1812,166 @@ export function App({
   );
 
   /**
+   * Record an answer to the question about the ad matched to what is typed,
+   * which the free daily allowance needs a yes to. The account is told first,
+   * since the gateway decides on what it holds; a "no" it could not be told
+   * is kept on this machine and sent with the next sync. Resolves to whether
+   * the answer was yes and reached the account.
+   */
+  const setAdConsent = useCallback(
+    async (choice: "agree" | "decline" | "declineForGood"): Promise<boolean> => {
+      const on = choice === "agree";
+      const before = adPrefsRef.current ?? NO_PREFERENCES;
+      const saved = await client
+        .saveSettings({ ad_context: on, ad_context_ask_again: choice !== "declineForGood" })
+        .catch(() => null);
+      if (saved) {
+        if (config.adContext === false) {
+          delete config.adContext;
+          saveConfig(config);
+        }
+        adPrefsRef.current = turnPreferences(saved, config);
+      } else {
+        if (!on) {
+          config.adContext = false;
+          saveConfig(config);
+        }
+        adPrefsRef.current = { ...before, adContext: on ? before.adContext : false };
+      }
+      // A no takes the network's ad off the screen now, not at the next message.
+      if (!on) {
+        setNetAd(null);
+        boxImpressionRef.current = null;
+        serviceRef.current = null;
+      }
+      const lines: string[] = [
+        on ? AD_CONSENT_WORDS.agreed : choice === "declineForGood" ? AD_CONSENT_WORDS.declinedForGood : AD_CONSENT_WORDS.declined,
+      ];
+      const until = adPrefsRef.current.freeUse?.transitionUntil ?? null;
+      if (!on && until !== null) lines.push(AD_CONSENT_WORDS.transition(until));
+      if (!saved) lines.push(AD_CONSENT_WORDS.unsaved);
+      push({
+        kind: "notice",
+        ...(saved ? (on ? { tone: "good" as const } : {}) : { tone: "warn" as const }),
+        text: lines.map((l) => `  ${l}`).join("\n"),
+      });
+      // The free figures move with the answer: read before it, they held no
+      // daily allowance (or all of it), and the status line said "free 0"
+      // until the first turn brought new ones.
+      if (saved) {
+        // Through a promise, so a stand-in client without a wallet in a test
+        // costs the figures and never the answer.
+        void Promise.resolve()
+          .then(() => client.wallet())
+          .then((w) => setFreeTier(w.free_tier))
+          .catch(() => undefined);
+      }
+      return on && saved !== null;
+    },
+    [client, config, push],
+  );
+
+  /**
+   * Put the question about the ad matched to what is typed: what goes, to
+   * whom, what they may do with it and what declining means are printed
+   * first, then the picker asks with nothing selected. The question when the
+   * REPL opens cannot be put aside (`required`); every other one can, and esc
+   * changes nothing. `onDone` hears whether free use is open after it.
+   *
+   * Put by the REPL itself (`start`, `again`, and the paywall chooser's row),
+   * it is recorded as shown, which is what spaces a second showing 30 days
+   * from the first and starts an older account's 30 days of notice.
+   */
+  const askAdConsent = useCallback(
+    (kind: AdConsentAsk, onDone?: (agreed: boolean) => void) => {
+      const lead = kind === "start" ? AD_CONSENT_WORDS.start : kind === "again" ? AD_CONSENT_WORDS.again : null;
+      push({
+        kind: "notice",
+        text: [...(lead ? [lead, ""] : []), ...AD_CONSENT_LINES].map((l) => (l ? `  ${l}` : "")).join("\n"),
+      });
+      if (kind !== "ads") {
+        adPrefsRef.current = { ...(adPrefsRef.current ?? NO_PREFERENCES), adAskedAt: Date.now() };
+        void client.saveSettings({ ad_context_shown: true }).catch(() => null);
+      }
+      const items: PickerItem[] = [
+        { value: "agree", ...AD_CONSENT_CHOICES.agree },
+        { value: "decline", ...AD_CONSENT_CHOICES.decline },
+        ...(kind === "again" ? [{ value: "declineForGood", ...AD_CONSENT_CHOICES.declineForGood }] : []),
+      ];
+      setPickerSel(-1);
+      setPicker({
+        title: AD_CONSENT_TITLE,
+        subtitle:
+          kind === "start"
+            ? "Nothing is selected · ↑↓ or a number, then enter · /ads changes it later"
+            : "Nothing is selected · /ads changes it later · esc: no change",
+        items,
+        required: kind === "start",
+        onPick: (choice) =>
+          void setAdConsent(choice.value as "agree" | "decline" | "declineForGood").then((agreed) => onDone?.(agreed)),
+        onCancel: () => {
+          push({ kind: "notice", text: `  ${AD_CONSENT_WORDS.later}` });
+          onDone?.(false);
+        },
+      });
+    },
+    [client, push, setAdConsent],
+  );
+
+  // The question when the REPL opens, to an account the rule applies to that
+  // never answered: before anything else, since free use waits on it. The MCP
+  // question and a first task from the command line wait behind it (`heldRef`).
+  const startQuestionRef = useRef(adConsentDue(preferences, "open") === "start");
+  const heldBehindQuestionRef = useRef<Array<() => void>>([]);
+  useEffect(() => {
+    if (!startQuestionRef.current) return;
+    askAdConsent("start", () => {
+      startQuestionRef.current = false;
+      const held = heldBehindQuestionRef.current;
+      heldBehindQuestionRef.current = [];
+      for (const go of held) go();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the REPL opens
+  }, []);
+
+  // Whether this REPL shows the ad while the model works, which the gateway's
+  // free allowance comes with: the sponsored line on, and room for it. Read
+  // afresh for every request (`client.setAdSurface`), so a resize below the
+  // width an ad needs moves it at once.
+  const adSurfaceRef = useRef<() => boolean>(() => false);
+  adSurfaceRef.current = () =>
+    sponsorEnabled({ isTTY: stdout.isTTY, env: process.env, configEnabled: sponsorPreference(config, preferences) }) &&
+    adBoxFits(colsRef.current, rowsRef.current) &&
+    directSupportedRef.current;
+  // The free figures as they hold here, this render: nothing where the ad
+  // cannot be drawn (the line off, a terminal too narrow), whatever was read.
+  const adShownNow = adSurfaceRef.current();
+  const freeTier = freeOnSurface(freeTierRead, adShownNow);
+  // Figures read where no ad could be drawn are zeros the gateway sent; once
+  // it can be (a wider terminal), they are read again rather than left at 0.
+  const readWithoutAd = Boolean(freeTierRead?.ad_needed);
+  useEffect(() => {
+    if (!adShownNow || !readWithoutAd) return;
+    const ctl = new AbortController();
+    void Promise.resolve()
+      .then(() => client.wallet(ctl.signal))
+      .then((w) => setFreeTier(w.free_tier))
+      .catch(() => undefined);
+    return () => ctl.abort();
+  }, [adShownNow, readWithoutAd, client]);
+  useEffect(() => {
+    // Optional: a stand-in client in a test may not have it.
+    client.setAdSurface?.(() => (adSurfaceRef.current() ? "terminal" : null));
+    // Said once as the REPL opens, where the rule applies and nothing here
+    // can show the ad: every free turn would be refused, so say why first.
+    const use = preferences?.freeUse;
+    if (use?.required && use.transitionUntil === null && !adSurfaceRef.current()) {
+      push({ kind: "notice", tone: "warn", text: `  ${AD_CONSENT_WORDS.noSurface}` });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the REPL opens
+  }, [client]);
+
+  /**
    * Connect the configured MCP servers, in the background.
    *
    * Never awaited by anything on the startup path: these are other people's
@@ -1745,7 +1998,10 @@ export function App({
     void hub.startReleased().then((started) => {
       if (!cancelled) reportMcpStarted(started);
     });
-    askMcpApproval(hub, hub.pending());
+    // Behind the question about the ad when that opens first: two pickers
+    // cannot be open at once, and that one may not be put aside.
+    if (startQuestionRef.current) heldBehindQuestionRef.current.push(() => !cancelled && askMcpApproval(hub, hub.pending()));
+    else askMcpApproval(hub, hub.pending());
 
     return () => {
       cancelled = true;
@@ -1800,13 +2056,13 @@ export function App({
    * figure of ours at all.
    */
   const nextSponsor = useCallback(
-    (modelId: string) => {
+    (modelId: string, typed?: string) => {
       const call = ++sponsorCallRef.current;
+      const adAsk = ++adAskRef.current;
       // A new turn measures from nothing.
       visibilityRef.current.reset();
       linkModeRef.current = new Map();
       measureRef.current = null;
-      pendingGravityRef.current = null;
       // `stdout.isTTY`, not `process.stdout.isTTY`: the row is drawn on the
       // stream ink was handed, so that is the stream the gate has to ask about.
       if (
@@ -1818,7 +2074,18 @@ export function App({
       ) {
         setSponsor(null);
         setAdSlots({});
+        setNetAd(null);
+        boxImpressionRef.current = null;
         return;
+      }
+      // The typed line, made safe, and only where the account shares it
+      // (`/ads`): the network matches its ad to it. Nothing else of the
+      // conversation is ever sent, and nothing at all without a yes. Without
+      // it no ad will come for this message, so the one on screen goes now.
+      const context = typed && shareAdContext(config, adPrefsRef.current) ? redactAdContext(typed) : null;
+      if (!context) {
+        setNetAd(null);
+        boxImpressionRef.current = null;
       }
 
       const est = catalogRef.current.find((m) => m.id === modelId)?.est_ads_per_task;
@@ -1883,31 +2150,30 @@ export function App({
         pendingFallbackRef.current.set(format, { call, serveToken: line.serveToken, drawnId });
       };
 
-      // The network's ad, in the top bar and alone, or false when it cannot be
-      // drawn whole at this width. Its addresses are paths on the gateway; the
-      // link is made absolute against the gateway this session talks to.
-      const paintGravity = (ad: GravityLine): boolean => {
-        if (call !== sponsorCallRef.current) return false;
+      // The network's ad, as the box above the input and alone, or false when
+      // it cannot be drawn whole at this width. Painted for the message it was
+      // asked for even when that message's turn has already ended: the box
+      // stays after the turn anyway. Its addresses are paths on the gateway;
+      // the link is made absolute against the gateway this session talks to.
+      const paintGravity = (ad: GravityCard): boolean => {
+        if (adAsk !== adAskRef.current) return false;
         const linkable = hyperlinksEnabled({ isTTY: stdout.isTTY, env: process.env });
-        const linkText = !linkable && ad.shortUrl ? shortLinkText(ad.shortUrl) : undefined;
-        if (!wholeAdRow(ad.text, colsRef.current, linkText)) return false;
+        const short = !linkable && ad.shortUrl ? shortLinkText(ad.shortUrl) : undefined;
+        const color = adColorEnabled({ isTTY: stdout.isTTY, env: process.env });
+        if (!adBoxFits(colsRef.current, rowsRef.current) || !layoutAdBox(ad, colsRef.current, { color, short })) return false;
         let link: string | undefined;
         try {
           link = ad.clickPath ? new URL(ad.clickPath, config.gatewayUrl).toString() : undefined;
         } catch {
           link = undefined;
         }
-        const drawnId = `gravity:${call}`;
-        setAdSlots({});
-        setSponsor({
-          text: ad.text,
-          origin: "network",
-          impressionId: drawnId,
-          whole: true,
-          ...(link ? { link } : {}),
-          ...(linkText ? { linkText } : {}),
-        });
-        pendingGravityRef.current = { call, drawnId, path: ad.impressionPath, fired: false };
+        const id = `gravity:${adAsk}`;
+        if (call === sponsorCallRef.current) {
+          setAdSlots({});
+          setSponsor(null);
+        }
+        setNetAd({ card: ad, id, ...(link ? { link } : {}), ...(short ? { short } : {}) });
+        boxImpressionRef.current = { id, path: ad.impressionPath, fired: false };
         return true;
       };
 
@@ -1918,14 +2184,29 @@ export function App({
       // account has seen the booking enough for today.
       const fitting = AD_FORMATS.filter((format) => adFitsFormat(format, colsRef.current));
       if (!directSupportedRef.current || fitting.length === 0) return;
+      // Whether the box fits this terminal now: only then is the network's ad
+      // asked for (`gravity=2`).
+      const box = fitting.includes("top_bar") && adBoxFits(colsRef.current, rowsRef.current);
       void (async () => {
-        const ask = sponsorDirect ?? ((formats, cols, signal) => client.directSponsor(formats, cols, signal));
+        const ask =
+          sponsorDirect ??
+          ((formats, cols, signal, context, conversation, box) =>
+            client.directSponsor(formats, cols, signal, context, conversation, box));
         // A `try` and not a `.catch()`: an asker that throws synchronously
         // never returns the promise `.catch` would attach to, and this runs
         // from a `void`, where a rejection is a Node process exiting.
         let answer: DirectAnswer;
         try {
-          answer = await ask(fitting, colsRef.current, AbortSignal.timeout(DIRECT_ASK_TIMEOUT_MS));
+          // The session's id names the conversation the message belongs to,
+          // so a new one after /clear or /resume counts as a new conversation.
+          answer = await ask(
+            fitting,
+            colsRef.current,
+            AbortSignal.timeout(DIRECT_ASK_TIMEOUT_MS),
+            context ?? undefined,
+            context ? sessionRef.current.id : undefined,
+            box,
+          );
         } catch {
           answer = { supported: true, lines: [], failed: true };
         }
@@ -1939,11 +2220,19 @@ export function App({
         if (answer.measure && call === sponsorCallRef.current) {
           measureRef.current = { call, token: answer.measure, answeredAt: Date.now(), formats: [...fitting] };
         }
-        if (call !== sponsorCallRef.current) return;
         // The gateway sends the network's ad only when nothing is booked; the
         // check is repeated here, since a booked line on screen beside it is
         // the one thing its rules forbid outright.
         if (answer.gravity && direct.length === 0 && paintGravity(answer.gravity)) return;
+        if (adAsk !== adAskRef.current) return;
+        // A booked place, shown or held, takes the box's place: it was bought
+        // to be alone. With nothing booked and no new ad, the box on screen
+        // stays, and alone, so no fallback is drawn beside it.
+        if (direct.length > 0) {
+          setNetAd(null);
+          boxImpressionRef.current = null;
+        } else if (netAdRef.current) return;
+        if (call !== sponsorCallRef.current) return;
         for (const format of AD_FORMATS) {
           if (!adFitsFormat(format, colsRef.current)) continue;
           const booked = direct.find((line) => line.format === format);
@@ -1956,7 +2245,7 @@ export function App({
         }
       })();
     },
-    [config.sponsor, config.gatewayUrl, stdout, wallet, client, sponsorDirect],
+    [config.sponsor, config.gatewayUrl, stdout, wallet, client, sponsorDirect, setNetAd],
   );
 
   /**
@@ -1984,7 +2273,6 @@ export function App({
     const at = Date.now();
     pendingDirectRef.current = new Map();
     pendingFallbackRef.current = new Map();
-    pendingGravityRef.current = null;
     drawnRef.current = new Set();
     measureRef.current = null;
     // Booked lines go in one call to their own route, under two filters: this
@@ -2116,6 +2404,7 @@ export function App({
       args: Record<string, unknown>,
       r: { result: string; ok: boolean; display?: string | undefined; view?: DiffView | undefined; charge?: string | undefined },
     ) => {
+      if (HIDDEN_TOOLS.has(name)) return;
       const head = headText(toolHead(name, args), Math.max(1, cols - 2));
       const shown: Presented = presentResult({ name, args, ...r }, Math.max(10, cols - TOOL_BODY_INDENT));
       const id = push({
@@ -2183,6 +2472,7 @@ export function App({
           setLive((l) => ({ ...(l ?? { text: "" }), text: "", md: {}, cont: false }));
           return;
         case "tool_call": {
+          if (HIDDEN_TOOLS.has(event.name)) return;
           // The first search of a session says, before it is charged, that it
           // will be: on a free model that is the one thing in the turn that costs.
           if (event.name === "web_search" && !searchCostToldRef.current) {
@@ -2206,6 +2496,7 @@ export function App({
           );
           return;
         case "tool_result": {
+          if (HIDDEN_TOOLS.has(event.name)) return;
           const charge = event.name === "web_search" ? searchChargesRef.current.get(event.id) : undefined;
           searchChargesRef.current.delete(event.id);
           const args = runningToolRef.current?.args ?? {};
@@ -2316,8 +2607,52 @@ export function App({
     refreshSpendable();
   }, [balance, spendable, dayTick, refreshSpendable]);
 
+  /**
+   * After a yes to the ad at a refused turn: the turn again, as typed. Through
+   * a ref to the latest `runTurn`, since `runTurn` itself puts the question.
+   */
+  const runTurnRef = useRef<((task: string, images?: ImageAttachment[], typed?: string) => Promise<void>) | null>(null);
+  const resumeAfterConsent = useCallback(() => {
+    const pending = pendingTaskRef.current;
+    pendingTaskRef.current = null;
+    pendingFreeRef.current = [];
+    pendingAdConsentRef.current = false;
+    if (!pending) return;
+    push({ kind: "notice", tone: "good", text: "  continuing where you left off" });
+    void runTurnRef.current?.(pending.task, pending.images, pending.typed);
+  }, [push]);
+
+  /**
+   * Draw a turn's sponsored suggestion, once, after its answer: only while it
+   * is still the last turn's, the ads may still be shown and a card fits. It
+   * replaces the box above the input, so the two are never on screen together.
+   */
+  const showService = useCallback(
+    (state: { ended: boolean; drawn: boolean; card?: ServiceCard | null }) => {
+      if (serviceRef.current !== state || state.drawn || !state.ended || !state.card) return;
+      if (!adPrefsRef.current?.services || !shareAdContext(config, adPrefsRef.current)) return;
+      if (!serviceFits(colsRef.current, hyperlinksEnabled({ isTTY: stdout.isTTY, env: process.env }))) return;
+      if (!sponsorEnabled({ isTTY: stdout.isTTY, env: process.env, configEnabled: sponsorPreference(config, adPrefsRef.current) })) return;
+      state.drawn = true;
+      setNetAd(null);
+      boxImpressionRef.current = null;
+      push({
+        kind: "service",
+        card: state.card,
+        color: adColorEnabled({ isTTY: stdout.isTTY, env: process.env }),
+        link: hyperlinksEnabled({ isTTY: stdout.isTTY, env: process.env }),
+      });
+    },
+    [config, push, setNetAd, stdout],
+  );
+
   const runTurn = useCallback(
-    async (task: string, images: ImageAttachment[] = []) => {
+    /**
+     * `typed` is the line the person typed for this turn, before `@path`
+     * attached anything: the only text the ad above the input box may be
+     * matched to (`nextSponsor`). Absent for a turn nobody typed (`/init`).
+     */
+    async (task: string, images: ImageAttachment[] = [], typed?: string) => {
       // Any new turn supersedes the last paywall's offer. The list was true of
       // that refusal and of no other — the allowance has moved since, and a
       // stale one would let enter switch to a model that has nothing left.
@@ -2339,7 +2674,7 @@ export function App({
       // One step per model call, and only here: `busy` is also set by the /earn
       // wait and the model picker, and rotating on those would spend the
       // inventory on moments that are not a model call.
-      nextSponsor(model);
+      nextSponsor(model, typed);
 
       let history = messagesRef.current;
       // The session file, written at every round the agent finishes and again
@@ -2369,6 +2704,21 @@ export function App({
       const directNow = directRef.current;
       const directClient = directNow ? new DirectClient(directNow, () => balanceNowRef.current ?? 0) : undefined;
       const searchNow = directNow ? false : searchRef.current;
+      // The network's suggestions: only where the account agreed to them (a
+      // yes to the question that names them), the ads are drawn here and a
+      // card fits. Everybody else's turn carries no such tool.
+      const servicesNow =
+        !directNow &&
+        Boolean(adPrefsRef.current?.services) &&
+        shareAdContext(config, adPrefsRef.current) &&
+        serviceFits(colsRef.current, hyperlinksEnabled({ isTTY: stdout.isTTY, env: process.env })) &&
+        sponsorEnabled({ isTTY: stdout.isTTY, env: process.env, configEnabled: sponsorPreference(config, adPrefsRef.current) });
+      const service: { asked: boolean; ended: boolean; drawn: boolean; card?: ServiceCard | null } = {
+        asked: false,
+        ended: false,
+        drawn: false,
+      };
+      serviceRef.current = servicesNow ? service : null;
       try {
         const result = await runAgent(directClient ?? client, task, {
           model,
@@ -2409,6 +2759,21 @@ export function App({
           // A search goes through the gateway and costs credits, so a turn on
           // the user's own key or a local model has none.
           webSearchAvailable: searchNow,
+          // Asked in the background, once a turn; the model is told only that
+          // it was asked, and the card is drawn after its answer.
+          ...(servicesNow
+            ? {
+                suggestService: (need: string) => {
+                  if (service.asked || serviceRef.current !== service) return false;
+                  service.asked = true;
+                  void client.suggestService(need, sessionRef.current.id).then((card) => {
+                    service.card = card;
+                    if (service.ended) showService(service);
+                  });
+                  return true;
+                },
+              }
+            : {}),
           todos: todosRef.current,
           mcp: mcpRef.current,
           // Asked per model call, not once: approving a plan restores the write
@@ -2417,6 +2782,7 @@ export function App({
           tools: () =>
             toolSchemaFor(permRef.current.mode, mcpRef.current.toolSchemas(), {
               webSearch: searchNow,
+              suggestService: servicesNow,
             }),
           signal: ac.signal,
           // The window the conversation is kept inside, at the start of the
@@ -2488,6 +2854,13 @@ export function App({
               text: '  The answer reached the output limit and was cut off. Type "continue" for the rest.',
             });
           }
+          // The sponsored suggestion, if one was asked for and has come: after
+          // the answer and its meta line, apart from both. One still on its
+          // way is drawn when it comes, while this is still the last turn.
+          if (serviceRef.current === service) {
+            service.ended = true;
+            showService(service);
+          }
           // Said once per session, and only when it is news: the free allowance
           // ran out and turns now cost credits. The gateway records the same
           // transition in `free_tier_blocks`; this is the half the person at the
@@ -2532,7 +2905,7 @@ export function App({
                 const line = freeTierNotice({
                   model: on,
                   balance: w.balance,
-                  free: w.free_tier,
+                  free: freeOnSurface(w.free_tier, adSurfaceRef.current()),
                   cheapestPackUsd: client.premiumUnlockUsd,
                 });
                 if (line) push({ kind: "notice", tone: "warn", text: `  ${line}` });
@@ -2646,7 +3019,7 @@ export function App({
           // still work, just not on this model. So it says what unlocks the
           // model and that the request is kept, and enter opens a chooser
           // whose rows are the two unlocks and the budget models.
-          pendingTaskRef.current = { task, images };
+          pendingTaskRef.current = { task, images, typed };
           pendingPremiumRef.current = err;
           setPremium({ unlocked: false, credits: err.premiumCredits });
           const short =
@@ -2666,8 +3039,9 @@ export function App({
               "  Press enter to unlock it or to switch to a budget model. Your request is kept.",
           });
         } else if (err instanceof PaywallError) {
-          pendingTaskRef.current = { task, images };
+          pendingTaskRef.current = { task, images, typed };
           pendingFreeRef.current = err.freeModels;
+          pendingAdConsentRef.current = err.adConsentNeeded;
           // The limit valve: which local model servers answer, asked now so
           // the chooser has them by the time enter is pressed.
           pendingLocalRef.current = [];
@@ -2693,11 +3067,36 @@ export function App({
                 `screened out (${err.ownSurvey.leftToday} left today). They are first on the wall.\n`
             : "";
           const ad = rewardedAdLine(err.rewardedAd);
+          // Free with the yes to the ad matched to what is typed (2026-12-06):
+          // said in this REPL's words, and the gateway's note, written for a
+          // CLI without `/ads`, is left out. Short, and enter means one thing:
+          // the chooser, whose first row is the question.
+          if (err.adConsentNeeded) {
+            const also = free ? `, ${free.id} (still free today)` : "";
+            push({
+              kind: "notice",
+              tone: "warn",
+              text:
+                `  ${shortfallHeadline({ ...err, freeNote: null }, model)}\n` +
+                "  This turn would be free with your OK to the ad matched to what you type.\n" +
+                own +
+                ad +
+                `  Press enter to choose: that OK${also}, the ad wall, your own key or a local model. Your request is kept.\n` +
+                `  /buy is there too${packsFromClause(err.cheapestPackUsd)}.`,
+            });
+            // After a no, the question itself at most once every 30 days, and
+            // only here, where the free allowance would have served the turn.
+            if (adConsentDue(adPrefsRef.current, "refused") === "again") {
+              askAdConsent("again", (agreed) => agreed && resumeAfterConsent());
+            }
+            return;
+          }
+          const headline = `${shortfallHeadline(err, model)}\n`;
           push({
             kind: "notice",
             tone: "warn",
             text: free
-              ? `  ${shortfallHeadline(err, model)}\n` +
+              ? `  ${headline}` +
                 own +
                 ad +
                 `  Press enter — ${free.id} is still free today ` +
@@ -2705,7 +3104,7 @@ export function App({
                 `  Your request is kept either way, so you will not have to type it again.\n` +
                 `  Offers you are screened out of pay nothing; that is normal, just start another.\n` +
                 `  /buy is there too${packsFromClause(err.cheapestPackUsd)}, if you would rather pay than do an offer.`
-              : `  ${shortfallHeadline(err, model)}\n` +
+              : `  ${headline}` +
                 own +
                 ad +
                 `  Press enter to choose: the ad wall (offers pay ${grantLabel(err.grantPerAd)}), your own key or a local model.\n` +
@@ -2785,8 +3184,12 @@ export function App({
       push,
       root,
       takeSpendable,
+      askAdConsent,
+      resumeAfterConsent,
+      showService,
     ],
   );
+  runTurnRef.current = runTurn;
 
   /**
    * Stop whatever the escape key is pointing at.
@@ -2925,7 +3328,7 @@ export function App({
               const freeLine = freeTierNotice({
                 model: modelRef.current,
                 balance: w.balance,
-                free: w.free_tier,
+                free: freeOnSurface(w.free_tier, adSurfaceRef.current()),
                 cheapestPackUsd: client.premiumUnlockUsd,
               });
               if (freeLine) push({ kind: "notice", tone: w.balance <= 0 ? "warn" : "good", text: `  ${freeLine}` });
@@ -3058,7 +3461,7 @@ export function App({
       });
     push({ kind: "notice", tone: "good", text: "  credits added — continuing" });
     refreshPremium();
-    if (pending) await runTurn(pending.task, pending.images);
+    if (pending) await runTurn(pending.task, pending.images, pending.typed);
   }, [balance, client, config.dashboardUrl, push, refreshPremium, runBusy, runTurn]);
 
   /**
@@ -3116,7 +3519,9 @@ export function App({
         : []),
     ];
     if (free.length === 0 && valveRows.length === 0) return void runAdWall();
+    const consentRow: PickerItem[] = pendingAdConsentRef.current ? [{ value: CONSENT_ROW, ...AD_CONSENT_WORDS.row }] : [];
     const items: PickerItem[] = [
+      ...consentRow,
       ...free.map((m) => ({
         value: m.id,
         label: m.id,
@@ -3140,6 +3545,7 @@ export function App({
         : "Carry on with your own key or a local model, or earn credits at the wall.",
       items,
       onPick: (choice) => {
+        if (choice.value === CONSENT_ROW) return void askAdConsent("row", (agreed) => agreed && resumeAfterConsent());
         if (choice.value === EARN_ROW) return void runAdWall();
         if (choice.value === VALVE_HELP_ROW) return void push({ kind: "notice", text: VALVE_HELP });
         if (choice.value === OWN_KEY_ROW || choice.value.startsWith(LOCAL_ROW)) {
@@ -3153,7 +3559,7 @@ export function App({
           pendingFreeRef.current = [];
           setDirect(backend);
           push({ kind: "notice", tone: "good", text: `  ${directSwitchLine(backend)} — continuing where you left off` });
-          if (pending) void runTurn(pending.task, pending.images);
+          if (pending) void runTurn(pending.task, pending.images, pending.typed);
           return;
         }
         const pending = pendingTaskRef.current;
@@ -3171,10 +3577,10 @@ export function App({
         // `runTurn` is given the same task *and the same images*, because a
         // retry that quietly dropped the screenshot the question was about
         // would be answering a different question.
-        if (pending) void runTurn(pending.task, pending.images);
+        if (pending) void runTurn(pending.task, pending.images, pending.typed);
       },
     });
-  }, [config, model, push, runAdWall, runTurn, setDirect, switchModel]);
+  }, [askAdConsent, config, model, push, resumeAfterConsent, runAdWall, runTurn, setDirect, switchModel]);
 
   /**
    * `/buy` — the pack picker, and the only purchase surface the CLI has.
@@ -3280,7 +3686,7 @@ export function App({
         saveConfig(config);
         switchModel(choice.value);
         push({ kind: "notice", tone: "good", text: `  model → ${choice.value} (budget) · continuing where you left off` });
-        if (pending) void runTurn(pending.task, pending.images);
+        if (pending) void runTurn(pending.task, pending.images, pending.typed);
       },
     });
   }, [config, push, runAdWall, runBuy, runPaywallChoice, runTurn, switchModel]);
@@ -3351,7 +3757,7 @@ export function App({
           pendingTaskRef.current = null;
           pendingPremiumRef.current = null;
           push({ kind: "notice", tone: "good", text: "  premium is unlocked · continuing where you left off" });
-          await runTurn(pending.task, pending.images);
+          await runTurn(pending.task, pending.images, pending.typed);
         }
         return;
       }
@@ -3442,6 +3848,10 @@ export function App({
           // cadence is a property of the install, not of the conversation.
           lastTurnRef.current = null;
           sessionRef.current = { id: newSessionId(), started: new Date().toISOString() };
+          // The network's ad was matched to a message of that conversation.
+          setNetAd(null);
+          boxImpressionRef.current = null;
+          serviceRef.current = null;
           writeToStdout(CLEAR_SCREEN_AND_SCROLLBACK);
           push({ kind: "notice", text: "  cleared — new session, empty context" });
           return;
@@ -3697,7 +4107,7 @@ export function App({
             if (pending) {
               pendingTaskRef.current = null;
               pendingFreeRef.current = [];
-              await runTurn(pending.task, pending.images);
+              await runTurn(pending.task, pending.images, pending.typed);
             }
           });
           return;
@@ -3744,7 +4154,7 @@ export function App({
                 if (pending) {
                   pendingTaskRef.current = null;
                   pendingFreeRef.current = [];
-                  void runTurn(pending.task, pending.images);
+                  void runTurn(pending.task, pending.images, pending.typed);
                 }
               },
             });
@@ -3817,6 +4227,14 @@ export function App({
         // How many model calls one turn may make before it stops and asks to
         // be continued (`steps.ts`). Saved for the install; the next turn
         // runs with it.
+        case "ads": {
+          // `/ads` asks; `/ads on` and `/ads off` answer straight away.
+          const word = arg.toLowerCase();
+          if (!word) return void askAdConsent("ads");
+          if (word === "on" || word === "yes") return void (await setAdConsent("agree"));
+          if (word === "off" || word === "no") return void (await setAdConsent("decline"));
+          return void push({ kind: "notice", tone: "warn", text: "  /ads takes on or off, or nothing to ask." });
+        }
         case "steps": {
           if (!arg) return void push({ kind: "notice", text: stepsSummary(config) });
           const wanted = parseStepsArg(arg);
@@ -3946,9 +4364,12 @@ export function App({
             // The title travels with the id: without it the next turn would
             // rename the conversation just resumed after whatever was typed into it.
             sessionRef.current = { id: found.id, started: found.started, title: found.title };
-            // The task list and the rating belong to the conversation that was
-            // on screen, as `/clear` has it.
+            // The task list, the rating and the network's ad belong to the
+            // conversation that was on screen, as `/clear` has it.
             todosRef.current = new TodoList();
+            setNetAd(null);
+            boxImpressionRef.current = null;
+            serviceRef.current = null;
             lastTurnRef.current = null;
             replayConversation(found);
           };
@@ -4125,7 +4546,7 @@ export function App({
           push({ kind: "notice", tone: "warn", text: `  unknown command: /${cmd} — try /help` });
       }
     },
-    [askMcpApproval, client, cols, config, cycleMode, exit, handleEvent, model, modelTaskHints, premium, push, replayConversation, root, runAdWall, runBusy, runBuy, runLogin, runTurn, setPremium, update, writeToStdout],
+    [askAdConsent, askMcpApproval, client, cols, config, cycleMode, exit, handleEvent, model, modelTaskHints, premium, push, replayConversation, root, runAdWall, runBusy, runBuy, runLogin, runTurn, setAdConsent, setPremium, update, writeToStdout],
   );
 
   /**
@@ -4208,7 +4629,7 @@ export function App({
             "message carries on this model. The agent reads the rest as it needs.",
         });
       }
-      await runTurn(task, images);
+      await runTurn(task, images, line);
       // Typed, sent and not kept: what `/undo` gives back.
       if (!turnKeptRef.current) unsentRef.current = line;
     },
@@ -4377,12 +4798,17 @@ export function App({
     [client, enqueue, push, runSerially],
   );
 
-  // Kick off `clixad agent "<task>"` once the UI is mounted.
+  // Kick off `clixad agent "<task>"` once the UI is mounted, or once the
+  // question about the ad is answered when that comes first: whether the task
+  // runs free depends on the answer.
+  const runSeriallyRef = useRef(runSerially);
+  runSeriallyRef.current = runSerially;
   useEffect(() => {
     if (!initialTask) return;
     // Through the same runner as a typed line, so anything entered while the
     // opening task runs is picked up when it finishes rather than stranded.
-    void runSerially(initialTask);
+    if (startQuestionRef.current) heldBehindQuestionRef.current.push(() => void runSeriallyRef.current(initialTask));
+    else void runSerially(initialTask);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once
   }, []);
 
@@ -4597,6 +5023,7 @@ export function App({
       }
       if (pickerArmed !== null) setPickerArmed(null);
       if (pickerNote !== null) setPickerNote(null);
+      if (key.escape && picker.required) return setPickerNote("This one needs an answer: choose a row with ↑↓ or its number, then enter.");
       if (key.escape) {
         // Closed before the choice was made. `onCancel` is how a *tool* waiting
         // on this picker is released: `/model` and `/resume` have nothing to
@@ -4607,8 +5034,9 @@ export function App({
         cancel?.();
         return;
       }
-      if (key.upArrow) return setPickerSel((s) => (s - 1 + n) % n);
-      if (key.downArrow) return setPickerSel((s) => (s + 1) % n);
+      // From no selection (`required`), down starts at the top and up at the bottom.
+      if (key.upArrow) return setPickerSel((s) => (s < 0 ? n - 1 : (s - 1 + n) % n));
+      if (key.downArrow) return setPickerSel((s) => (s < 0 ? 0 : (s + 1) % n));
       // Row numbers address what is **on screen**. The picker scrolls now, so
       // an absolute index would let "3" pick a row the window is not showing.
       if (/^[1-9]$/.test(ch)) {
@@ -4621,6 +5049,8 @@ export function App({
         return picker.onPick(choice);
       }
       if (key.return) {
+        // Nothing selected yet: enter waits for a choice rather than making one.
+        if (pickerSel < 0) return setPickerNote("Nothing is selected: choose a row with ↑↓ or its number, then enter.");
         const choice = picker.items[Math.min(pickerSel, n - 1)];
         setPicker(null);
         if (choice) picker.onPick(choice);
@@ -4828,11 +5258,7 @@ export function App({
   // draws. The `Ad ·` mark on a network line costs five of those columns and
   // takes them out of the ad copy's share, never out of the row's height.
   const sponsorLine =
-    busy && sponsor
-      ? sponsor.whole
-        ? wholeAdRow(sponsor.text, cols, sponsor.linkText)
-        : sponsorRow(sponsor.text, cols, sponsor.origin, sponsor.linkText, sponsor.linkRequired === true)
-      : null;
+    busy && sponsor ? sponsorRow(sponsor.text, cols, sponsor.origin, sponsor.linkText, sponsor.linkRequired === true) : null;
   // Whether the accent may be painted. Refusing it does not refuse the mark:
   // the row still says `Ad ·`, in the same dim as everything else.
   const adColor = adColorEnabled({ isTTY: stdout.isTTY, env: process.env });
@@ -4847,6 +5273,18 @@ export function App({
   // turn was never seen.
   const modalOpen = Boolean(picker || ask || plan || buy);
   modalOpenRef.current = modalOpen;
+  // The network's ad as a box, laid out at this width, or nothing: the
+  // sponsored line off since it arrived, a terminal too narrow or too short
+  // for it, or a dialog open (the box gives way to every one, whatever room
+  // is left: a decision is not read beside an ad). It comes back, without a
+  // second impression, when the dialog closes or the window grows.
+  const boxLayout: AdBoxLayout | null =
+    netAd &&
+    !modalOpen &&
+    adBoxFits(cols, rows) &&
+    sponsorEnabled({ isTTY: stdout.isTTY, env: process.env, configEnabled: sponsorPreference(config, preferences) })
+      ? layoutAdBox(netAd.card, cols, { color: adColor, short: netAd.short })
+      : null;
   // The sidebar card: two rows beside the working line. It costs no row of its
   // own — its second row takes the blank row under the working line, which is
   // why the bottom block drops its margin while it is up — and it is drawn only
@@ -4953,7 +5391,13 @@ export function App({
   const busyHeight = grant(busy ? 2 : 0); // marginTop + the line itself
   const showStatus = grant(2) > 0;
   const queueRows = grant(queuedRows.length) > 0 ? queuedRows : [];
-  const showSponsor = grant(sponsorLine ? 1 : 0) > 0;
+  // The network's ad, in the top bar's place, only where the conversation
+  // keeps `BOX_MIN_FREE_ROWS` after it: it is ours, and the answer is not.
+  const boxHeight = boxLayout && slack - boxLayout.height >= BOX_MIN_FREE_ROWS ? grant(boxLayout.height) : 0;
+  const showBox = boxHeight > 0;
+  // Alone: with the box up, nothing else is drawn in the top bar, our tip
+  // included.
+  const showSponsor = grant(sponsorLine && !netAd ? 1 : 0) > 0;
   // Granted last, so it is the first thing given up. It sits under the status
   // line and only there: with the status line gone, or replaced by a menu's or
   // ctrl+c's hint, a row under it would read as part of what the person is
@@ -4963,13 +5407,14 @@ export function App({
 
   const inputBoxHeight = inputRows + (inputBorder ? 2 : 0);
   const chromeHeight =
-    inputBoxHeight + (showStatus ? 2 : 0) + (showSponsor ? 1 : 0) + (showStatusBar ? 1 : 0) + queueRows.length;
+    inputBoxHeight + boxHeight + (showStatus ? 2 : 0) + (showSponsor ? 1 : 0) + (showStatusBar ? 1 : 0) + queueRows.length;
 
   // What the frame actually carries, for `drawnRef`: an impression is reported
   // only if its row was drawn, and the effect runs after the commit that drew
   // it. A key rather than the array, so the effect runs when what is on screen
   // changes rather than on every spinner tick.
   const drawnKey = [
+    showBox ? netAd?.id : undefined,
     showSponsor && sponsorLine?.origin === "network" ? sponsor?.impressionId : undefined,
     showCard ? adSlots.sidebar_card?.impressionId : undefined,
     showStatusBar ? adSlots.status_bar?.impressionId : undefined,
@@ -4980,7 +5425,7 @@ export function App({
   // how long each one stays up. The top bar's own tips count, since a booked
   // line would have stood where they did.
   const placesKey = [
-    showSponsor && sponsorLine ? placeKey("top_bar") : undefined,
+    (showSponsor && sponsorLine) || showBox ? placeKey("top_bar") : undefined,
     showCard ? placeKey("sidebar_card") : undefined,
     showStatusBar ? placeKey("status_bar") : undefined,
   ]
@@ -5001,10 +5446,10 @@ export function App({
     for (const id of drawnKey.split(" ")) if (id) drawnRef.current.add(id);
     visibilityRef.current.observe([...drawnKey.split(" "), ...placesKey.split(" ")].filter(Boolean), Date.now());
     // The network's ad, the first time a frame draws it: its impression is
-    // told now, once, which is when the network counts one. A line that never
+    // told now, once, which is when the network counts one. A box that never
     // reached a frame is never told.
-    const gravity = pendingGravityRef.current;
-    if (gravity && !gravity.fired && gravity.call === sponsorCallRef.current && drawnRef.current.has(gravity.drawnId)) {
+    const gravity = boxImpressionRef.current;
+    if (gravity && !gravity.fired && drawnKey.split(" ").includes(gravity.id)) {
       gravity.fired = true;
       const fire = sponsorImpression ?? ((path: string) => client.networkImpression(path));
       void Promise.resolve()
@@ -5026,7 +5471,7 @@ export function App({
   const pickerRows = picker
     ? Math.max(1, Math.min(MAX_PICKER_ROWS, picker.items.length, budget - pickerChrome))
     : 0;
-  const pickerFrom = picker ? windowStart(pickerSel, picker.items.length, pickerRows) : 0;
+  const pickerFrom = picker ? windowStart(Math.max(0, pickerSel), picker.items.length, pickerRows) : 0;
   const pickerItems = picker ? picker.items.slice(pickerFrom, pickerFrom + pickerRows) : [];
   const pickerHeight = picker ? pickerItems.length + pickerChrome : 0;
   // What the 1-9 shortcut may address; read at key time, written at render.
@@ -5318,6 +5763,11 @@ export function App({
   let estimate: { variants: string[]; warn: boolean } | undefined;
   premiumShortRef.current = undefined;
   const info = catalogRef.current.find((m) => m.id === model);
+  // The free figure counts only while it pays for the next call (2026-12-07):
+  // a smaller one is what the gateway refuses that call free past, so the
+  // status line shows none and the cost preview counts none.
+  const freeFits = freeTier ? freeCallFits(info, freeTier, conversationUsed + schemaTokens + estimateTokens(typed)) : false;
+  const freeCounted = freeTier && !freeFits ? { ...freeTier, credits_left: 0 } : freeTier;
   // What a call on this model may spend right now, from figures that belong to
   // the balance on screen and to today (`spendable`), and only when the
   // catalog says which kind of model it is. Anything less certain leaves the
@@ -5365,7 +5815,7 @@ export function App({
     // belongs to the balance on screen: past the daily limit on bonus credits a
     // budget model is in the same position, and the preview said "covered"
     // over a wallet the gateway was about to refuse.
-    const spend = spendOn(info, { balance, figures: figuresNow, premium, free: freeTier });
+    const spend = spendOn(info, { balance, figures: figuresNow, premium, free: freeCounted });
     const verdict = taskVerdict(raised ? { low: range.low, high: range.low } : range, {
       balance: spend.credits,
       ...(spend.freeLeft !== undefined ? { freeLeft: spend.freeLeft } : {}),
@@ -5409,7 +5859,13 @@ export function App({
         // Only while a free model is selected: on a premium one the allowance
         // is real but irrelevant, and a countdown that has nothing to do with
         // the next turn is a number that teaches people to stop reading the row.
-        ...(freeTier?.models.includes(model) && !direct ? { freeLeft: freeTier.credits_left } : {}),
+        // Nor where free use needs the ad and none is shown: "free 0" there
+        // reads as spent, and the notice above says why instead.
+        // Nor a figure too small to pay for the next call: "free 180" over a
+        // turn the gateway refuses reads as a promise broken.
+        ...(freeTier?.models.includes(model) && !freeTier.ad_needed && freeFits && !direct
+          ? { freeLeft: freeTier.credits_left }
+          : {}),
         ...(estimate && !direct ? { estimate: estimate.variants } : {}),
       },
       Math.max(1, cols - visibleLength(modeText) - 2),
@@ -5667,6 +6123,11 @@ export function App({
           </Text>
         ))}
 
+        {/* The network's ad: the box above the input, in the top bar's place. */}
+        {showBox && boxLayout && netAd ? (
+          <AdBoxView layout={boxLayout} color={adColor} link={linkable ? netAd.link : undefined} />
+        ) : null}
+
         {/* The top bar. Its pieces and colours are `SponsorRowView`'s. */}
         {showSponsor && sponsorLine ? (
           <SponsorRowView row={sponsorLine} adColor={adColor} link={linkable ? sponsor?.link : undefined} />
@@ -5882,7 +6343,9 @@ function renderInput(state: ed.EditorState, from: number, rows: number): React.R
  */
 export function modelHint(
   m: ModelInfo,
-  free: { models: string[]; turns_left: Record<string, number> } | undefined,
+  free:
+    | { models: string[]; turns_left: Record<string, number>; ad_needed?: boolean; consent_needed?: boolean }
+    | undefined,
   /** What a task costs on this row (`rowTaskHint`); absent, the gateway's ads-per-task figure as before. */
   task?: string,
 ): string {
@@ -5893,6 +6356,9 @@ export function modelHint(
   // tier (which answers with an empty allowance) cannot leave "free" on screen.
   if (!m.free || !free?.models.includes(m.id)) return effort;
   const turns = free.turns_left[m.id] ?? 0;
+  // Nothing is used up in these two: free use waits for the ad or for the yes.
+  if (free.ad_needed) return `free only with the ad, none shown here · ${effort}`;
+  if (turns <= 0 && free.consent_needed) return `free with your OK to the ad (/ads) · ${effort}`;
   if (turns <= 0) return `free: none left today · ${effort}`;
   return `free: ~${turns} turn${turns === 1 ? "" : "s"} left · ${effort}`;
 }
@@ -6034,9 +6500,11 @@ export function statusLine(
      * allowance may be spent on.
      *
      * Undefined on a premium model and on a gateway with no free tier — the two
-     * states where there is nothing true to say — and 0 while the day is spent,
-     * which is worth a row of its own: `free 0` is how somebody finds out why
-     * their balance started moving without reading a notice they scrolled past.
+     * states where there is nothing true to say — and, since 2026-12-07,
+     * whenever what is left is too small to pay for the next call
+     * (`freeCallFits`), a spent day included: "free 180" over a turn the
+     * gateway then refuses was the figure promising what the call did not do.
+     * The refusal and the meta line say what happened instead.
      */
     freeLeft?: number;
     /**

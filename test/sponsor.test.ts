@@ -37,7 +37,6 @@ import {
   sponsorText,
   SPONSOR_MARKER,
   SPONSOR_SIGIL,
-  wholeAdRow,
 } from "../src/sponsor/render.ts";
 import { createTally, recordImpression, tallyReport } from "../src/sponsor/counter.ts";
 
@@ -537,44 +536,6 @@ describe("how narrow an advertisement may go", () => {
     // …and it is still shown at widths where an advertisement is refused.
     expect(sponsorRow("/model lists cheapest-turn-first", 30, "house")).not.toBeNull();
     expect(sponsorRow(SHORT_AD, 30, "network")).toBeNull();
-  });
-});
-
-/**
- * The network's ad is never cut (its rules say so), so its row is the whole
- * line or nothing, where `sponsorRow` would shorten the copy.
- */
-describe("the network's ad, whole or not at all", () => {
-  const AD = "Northwind: free CI minutes for open source";
-
-  it("draws the whole line, marked, wherever it fits", () => {
-    for (const cols of [AD_MIN_COLS + 30, 80, 120]) {
-      const row = wholeAdRow(AD, cols);
-      expect(row?.body, String(cols)).toBe(AD);
-      expect(row?.label).toBe(`${AD_LABEL} · `);
-      expect(visibleLength(joinSponsorRow(row!))).toBeLessThanOrEqual(cols);
-    }
-  });
-
-  it("draws nothing one column short of the whole line, where the other row would cut it", () => {
-    const fits = [...Array(200).keys()].find((cols) => wholeAdRow(AD, cols) !== null)!;
-    expect(wholeAdRow(AD, fits - 1)).toBeNull();
-    expect(sponsorRow(AD, fits - 1, "network")?.body.endsWith("…")).toBe(true);
-    expect(visibleLength(joinSponsorRow(wholeAdRow(AD, fits)!))).toBe(fits);
-  });
-
-  it("adds the short address only when both fit whole", () => {
-    const LINK = "trygravity.ai/c/k3p9";
-    expect(wholeAdRow(AD, 120, LINK)?.link).toBe(LINK);
-    const tight = [...Array(200).keys()].find((cols) => wholeAdRow(AD, cols) !== null)!;
-    const row = wholeAdRow(AD, tight, LINK);
-    expect(row?.body).toBe(AD);
-    expect(row?.link).toBeNull();
-  });
-
-  it("refuses below the advertisement floor whatever the copy", () => {
-    expect(wholeAdRow("Acme", AD_MIN_COLS - 1)).toBeNull();
-    expect(wholeAdRow("", 120)).toBeNull();
   });
 });
 

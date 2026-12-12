@@ -34,6 +34,28 @@ export const HOW_IT_WORKS = {
   oldBonus: "Bonus credits from before 14 November stay in your balance and work on budget models.",
 } as const;
 
+/**
+ * The free figures as they stand where this process is (2026-12-07): under
+ * the rule free use comes with the ad above the input box, so figures read
+ * while it could be drawn are nothing once it cannot (the line switched off,
+ * the terminal made too narrow). Nothing is raised here: a gateway that said
+ * `ad_needed` already sent zeros, and a reading taken where the ad is shown
+ * is what a new read asks for again.
+ */
+export function freeOnSurface(free: FreeTier | undefined, adShown: boolean): FreeTier | undefined {
+  if (!free || !free.with_ad || adShown || free.ad_needed) return free;
+  return {
+    ...free,
+    daily_credits: 0,
+    credits_left: 0,
+    turns_left: Object.fromEntries(free.models.map((id) => [id, 0])),
+    ad_needed: true,
+  };
+}
+
+/** What every surface says about the free limit where no ad is shown. */
+export const FREE_NEEDS_AD = "comes with the ad above the input box, and none is shown here";
+
 /** The explanation as `/help` prints it: the four rules, not the one about old bonus credits. */
 export function howItWorksLines(): string[] {
   return [HOW_IT_WORKS.freeLimit, HOW_IT_WORKS.raise, HOW_IT_WORKS.credits, HOW_IT_WORKS.order];
@@ -53,7 +75,17 @@ export function walletSummaryLines(o: {
 }): string[] {
   const n = (v: number) => Math.max(0, v).toLocaleString("en-US");
   const lines: string[] = [];
-  if (o.free && o.free.daily_credits > 0) {
+  // Free use comes with the ad (2026-12-07), and from here none is shown.
+  if (o.free?.ad_needed) {
+    lines.push(`free limit: ${FREE_NEEDS_AD}`);
+  } else if (o.free?.consent_needed) {
+    // The free daily allowance waits for the account's yes to the ad (2026-12-06).
+    lines.push(
+      o.free.credits_left > 0
+        ? `free limit: ${n(o.free.credits_left)} left from surveys and the streak; the daily allowance needs your OK (/ads)`
+        : "free limit: the daily allowance needs your OK to the ad matched to what you type (/ads)",
+    );
+  } else if (o.free && o.free.daily_credits > 0) {
     lines.push(
       o.free.credits_left > 0
         ? `free limit: ${n(o.free.credits_left)} left today on the budget models`
@@ -100,7 +132,8 @@ export function freeTierNotice(o: {
   cheapestPackUsd?: number | null;
 }): string | undefined {
   const free = o.free;
-  if (!free || !(free.daily_credits > 0)) return undefined;
+  // Where no ad is shown the REPL's own notice says why nothing is free.
+  if (!free || free.ad_needed || !(free.daily_credits > 0)) return undefined;
   const pick = free.credits_left > 0 ? freeModelToName(free, o.model) : undefined;
 
   if (!pick) {
@@ -118,6 +151,24 @@ export function freeTierNotice(o: {
     return `Your balance is empty, but ${pick.id} is still free today (${turns(pick.turns)}). /model switches to it, /earn tops up.`;
   }
   return `${free.models.length} models are free today. /model switches, and ${pick.id} has ${turns(pick.turns)} left.`;
+}
+
+/**
+ * What the REPL says about the free models as it opens (2026-12-11): good news
+ * as a short fact in the banner, and only what somebody needs to act on as a
+ * line under it. The banner says "~124 free turns today" for the model in use,
+ * or how many models are free; an empty balance keeps its sentence.
+ */
+export function freeTierStart(o: Parameters<typeof freeTierNotice>[0]): { fact?: string; notice?: string } {
+  const notice = freeTierNotice(o);
+  if (!notice) return {};
+  const free = o.free!;
+  const pick = free.credits_left > 0 ? freeModelToName(free, o.model) : undefined;
+  if (pick && pick.id === o.model) {
+    return { fact: `~${pick.turns.toLocaleString("en-US")} free turn${pick.turns === 1 ? "" : "s"} today` };
+  }
+  if (pick && o.balance > 0) return { fact: `${free.models.length} free models · /model` };
+  return { notice };
 }
 
 /**
@@ -149,6 +200,7 @@ export function freeHelpLine(
   /** What one web search is charged, when search is on; the line then says it is not free. */
   searchCredits?: number,
 ): { label: string; desc: string } | undefined {
+  if (free?.ad_needed) return { label: "free limit", desc: FREE_NEEDS_AD };
   if (!free || !(free.daily_credits > 0)) return undefined;
   const search =
     searchCredits !== undefined && searchCredits > 0

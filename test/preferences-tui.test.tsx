@@ -7,6 +7,7 @@ import React from "react";
 import { describe, expect, it } from "vitest";
 import { render } from "ink-testing-library";
 import { App } from "../src/tui/app.tsx";
+import { NO_PREFERENCES } from "../src/preferences.ts";
 import type { CliConfig } from "../src/config.ts";
 import type { ChatMessage, ChatTurn, GatewayClient, WalletInfo } from "../src/client.ts";
 
@@ -44,7 +45,7 @@ function client() {
 describe("the account's preferences in a turn", () => {
   it("carries the name and the instructions into the system prompt", async () => {
     const { c, systemPrompts } = client();
-    const preferences = { name: "Flo", instructions: "Answer in German.", sponsorLine: null };
+    const preferences = { ...NO_PREFERENCES, name: "Flo", instructions: "Answer in German." };
     const { stdin } = render(<App client={c} config={config} wallet={wallet} preferences={preferences} />);
     await tick();
     stdin.write("hi");

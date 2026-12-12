@@ -85,7 +85,10 @@ describe("the tools plan mode advertises", () => {
     for (const mode of ["normal", "acceptEdits"] as const) {
       // With search configured; without it `web_search` is dropped, which is
       // its own test in tools-research.test.ts.
-      expect(toolSchemaFor(mode, [], { webSearch: true })).toStrictEqual([...TOOL_SCHEMA]);
+      // With search configured and the sponsored suggestions on; without
+      // either the tool is dropped (tools-research.test.ts, service-card-tui).
+      expect(toolSchemaFor(mode, [], { webSearch: true, suggestService: true })).toStrictEqual([...TOOL_SCHEMA]);
+      expect(names(toolSchemaFor(mode, [], { webSearch: true }))).not.toContain("suggest_service");
       expect(names(toolSchemaFor(mode))).not.toContain("exit_plan_mode");
     }
   });

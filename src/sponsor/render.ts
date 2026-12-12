@@ -356,25 +356,6 @@ export function sponsorRow(
 }
 
 /**
- * The network ad's row: the whole line or nothing (2026-11-27).
- *
- * The network's rules say an ad is never cut, so where `sponsorRow` would
- * shorten the copy this answers null and the row is not drawn, and an ad
- * that is never drawn is never counted. The short address goes after the line
- * only when both fit whole; without it the line is still the ad, and a
- * terminal that understands links can still open it.
- */
-export function wholeAdRow(line: string, cols: number, linkText?: string): SponsorRow | null {
-  if (!adFitsWidth(cols)) return null;
-  const marker = cols >= AD_FULL_PREFIX_MIN_COLS ? HOUSE_MARKER_ROW : AD_MARKER_ROW;
-  const room = cols - visibleLength(marker) - visibleLength(LABEL_ROW);
-  const width = visibleLength(line);
-  if (!line || width > room) return null;
-  const withLink = linkText ? width + visibleLength(LINK_SEPARATOR) + visibleLength(linkText) <= room : false;
-  return { marker, label: LABEL_ROW, body: line, link: withLink ? linkText! : null, origin: "network" };
-}
-
-/**
  * The least copy a booked line keeps beside its required address: enough for
  * a brand and a word. A row with less is the address alone and reads as noise.
  */

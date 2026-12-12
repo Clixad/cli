@@ -51,6 +51,14 @@ const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 const nonEmpty = (s: string) => s.split("\n").filter((l) => l.trim() !== "");
 
+/**
+ * Tools whose calls are not drawn in the transcript. Asking for a sponsored
+ * suggestion is the agent's step, not the user's: what it brings, if
+ * anything, is the card after the answer, marked as an ad, and a row saying
+ * an ad was asked for before the answer is only noise.
+ */
+export const HIDDEN_TOOLS: ReadonlySet<string> = new Set(["suggest_service"]);
+
 export function toolHead(name: string, args: Record<string, unknown>): ToolHead {
   switch (name) {
     case "read_file": {

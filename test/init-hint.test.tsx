@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { render } from "ink-testing-library";
 vi.mock("../src/browser.ts", () => ({ openBrowser: () => undefined }));
 import { App } from "../src/tui/app.tsx";
-import { INIT_HINT, shouldSuggestInit } from "../src/context.ts";
+import { INIT_HINT, INIT_TIP, shouldSuggestInit } from "../src/context.ts";
 import { hasSessionIn, saveSession } from "../src/session.ts";
 import type { CliConfig } from "../src/config.ts";
 import type { ChatMessage, ChatOptions, ChatTurn, GatewayClient } from "../src/client.ts";
@@ -105,10 +105,14 @@ describe("whether somebody worked here before", () => {
 });
 
 describe("when the REPL says it", () => {
-  it("says it as the REPL opens, for a project somebody is coming back to", async () => {
+  it("says it as the REPL opens, for a project somebody is coming back to, as the banner's tip and not as a line (2026-12-11)", async () => {
     const view = render(<App client={stub()} config={{ ...config }} initHint={{ returning: true }} />);
     await tick(200);
-    expect(hints(view.frames)).toBeGreaterThan(0);
+    expect(strip(view.lastFrame()!)).toContain(`◆ ${INIT_TIP.key} ${INIT_TIP.desc}`);
+    expect(hints(view.frames)).toBe(0);
+    // And not again after a few turns: it was said.
+    for (const line of ["one", "two", "three"]) await type(view.stdin, line);
+    expect(hints(view.frames)).toBe(0);
     view.unmount();
   });
 

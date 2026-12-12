@@ -83,6 +83,13 @@ export interface CliConfig {
    */
   sponsor?: boolean;
   /**
+   * `false` when somebody said no to `/ads` on this machine: the typed
+   * message is never sent for the ad, whatever the account says. Written with
+   * the account's answer, so a "no" holds even when the gateway could not save
+   * it. A yes removes it. Optional for `sponsor`'s reason.
+   */
+  adContext?: false;
+  /**
    * How many turns this install has run, ever.
    *
    * The cadence of the feedback prompt, and nothing else: it fires on every

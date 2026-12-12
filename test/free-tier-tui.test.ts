@@ -169,9 +169,10 @@ describe("the status line", () => {
     expect(statusLine(session, 120)).toContain("free 7,110");
   });
 
-  it("shows a spent allowance rather than hiding it", () => {
-    // `free 0` is how somebody finds out why their balance started moving,
-    // without having to have read a notice they scrolled past.
+  it("prints the figure it is given; the REPL gives none too small to pay for a call", () => {
+    // Since 2026-12-07 the REPL leaves a spent or too small allowance out
+    // (`freeCallFits`, "the free figure" in ads-tui.test.tsx); the row itself
+    // still prints whatever it is handed.
     expect(statusLine({ ...session, freeLeft: 0 }, 120)).toContain("free 0");
   });
 

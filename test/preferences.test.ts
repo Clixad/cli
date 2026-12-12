@@ -1,8 +1,9 @@
 /**
  * The account's preferences in the CLI (`preferences.ts`): what the account
  * holds wins when the REPL opens, what only this machine knows goes up once,
- * the sponsored line's "off" holds for the session without being saved, and
- * the name and instructions reach the model.
+ * the sponsored line's "off" holds for the session without being saved, the
+ * name and instructions reach the model, and the question about the ad that
+ * free use needs a yes to is put when it is due and not otherwise.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,6 +45,12 @@ const settings = (over: Partial<ReturnType<typeof parseAccountSettings> & object
   name: null,
   instructions: null,
   sponsorLine: null,
+  adContext: null,
+  adNetwork: false,
+  services: false,
+  adAskedAt: null,
+  adAskAgain: true,
+  freeUse: null,
   ...over,
 });
 
@@ -53,7 +60,7 @@ describe("syncing preferences when the REPL opens", () => {
     const { config, prefs } = await load();
     const c = config.loadConfig();
     const sent: unknown[] = [];
-    await prefs.syncPreferences({ saveSettings: async (x) => sent.push(x) }, c, settings({ model: "kimi-k3", efforts: { "kimi-k3": "high" } }));
+    await prefs.syncPreferences({ saveSettings: async (x) => (sent.push(x), null) }, c, settings({ model: "kimi-k3", efforts: { "kimi-k3": "high" } }));
     expect(c.model).toBe("kimi-k3");
     expect(stored()).toMatchObject({ model: "kimi-k3", effort: { "kimi-k3": "high" } });
     expect(sent).toEqual([]);
@@ -63,7 +70,7 @@ describe("syncing preferences when the REPL opens", () => {
     write({ model: "claude-haiku-4.5", effort: { "gpt-6-sol": "high" } });
     const { config, prefs } = await load();
     const sent: unknown[] = [];
-    await prefs.syncPreferences({ saveSettings: async (x) => sent.push(x) }, config.loadConfig(), settings());
+    await prefs.syncPreferences({ saveSettings: async (x) => (sent.push(x), null) }, config.loadConfig(), settings());
     expect(sent).toEqual([{ model: "claude-haiku-4.5", efforts: { "gpt-6-sol": "high" } }]);
   });
 
@@ -71,7 +78,7 @@ describe("syncing preferences when the REPL opens", () => {
     write({});
     const { config, prefs } = await load();
     const sent: unknown[] = [];
-    await prefs.syncPreferences({ saveSettings: async (x) => sent.push(x) }, config.loadConfig(), settings());
+    await prefs.syncPreferences({ saveSettings: async (x) => (sent.push(x), null) }, config.loadConfig(), settings());
     expect(sent).toEqual([]);
   });
 
@@ -80,7 +87,10 @@ describe("syncing preferences when the REPL opens", () => {
     const { config, prefs } = await load();
     const c = config.loadConfig();
     const out = await prefs.syncPreferences({ saveSettings: async () => { throw new Error("down"); } }, c, null);
-    expect(out).toEqual({ name: null, instructions: null, sponsorLine: null });
+    expect(out).toEqual({
+      name: null, instructions: null, sponsorLine: null, adContext: null, adNetwork: false, services: false,
+      adAskedAt: null, adAskAgain: true, freeUse: null,
+    });
     expect(c.model).toBe("gpt-5-nano");
   });
 
@@ -97,8 +107,8 @@ describe("what a turn is told, and the sponsored line", () => {
   it("says the name and the instructions, or nothing", async () => {
     const { prefs } = await load();
     expect(prefs.preferencesInstruction(undefined)).toBe("");
-    expect(prefs.preferencesInstruction({ name: null, instructions: null, sponsorLine: null })).toBe("");
-    expect(prefs.preferencesInstruction({ name: "Flo", instructions: "Answer in German.", sponsorLine: null })).toBe(
+    expect(prefs.preferencesInstruction(prefs.NO_PREFERENCES)).toBe("");
+    expect(prefs.preferencesInstruction({ ...prefs.NO_PREFERENCES, name: "Flo", instructions: "Answer in German." })).toBe(
       "The person's name is Flo.\n\nWhat the person wants you to keep in mind in every answer:\nAnswer in German.",
     );
   });
@@ -107,9 +117,87 @@ describe("what a turn is told, and the sponsored line", () => {
     write({});
     const { config, prefs } = await load();
     const c = config.loadConfig();
-    expect(prefs.sponsorPreference(c, { name: null, instructions: null, sponsorLine: false })).toBe(false);
-    expect(prefs.sponsorPreference(c, { name: null, instructions: null, sponsorLine: null })).toBe(c.sponsor);
+    expect(prefs.sponsorPreference(c, { ...prefs.NO_PREFERENCES, sponsorLine: false })).toBe(false);
+    expect(prefs.sponsorPreference(c, prefs.NO_PREFERENCES)).toBe(c.sponsor);
     expect(stored().sponsor).toBeUndefined();
+  });
+});
+
+describe("whether a turn's typed message goes with the ad request (/ads)", () => {
+  const net = (over: Record<string, unknown> = {}) => ({
+    name: null, instructions: null, sponsorLine: null, adContext: null, adNetwork: true, services: false,
+    adAskedAt: null, adAskAgain: true, freeUse: null, ...over,
+  });
+
+  it("shares nothing without the network, after a no on this machine, or after a no on the account", async () => {
+    const { prefs } = await load();
+    expect(prefs.shareAdContext({}, net({ adContext: true, adNetwork: false }))).toBe(false);
+    expect(prefs.shareAdContext({ adContext: false }, net({ adContext: true }))).toBe(false);
+    expect(prefs.shareAdContext({}, net({ adContext: false }))).toBe(false);
+    expect(prefs.shareAdContext({}, undefined)).toBe(false);
+    expect(prefs.shareAdContext({}, net({ adContext: true }))).toBe(true);
+  });
+
+  it("shares nothing unanswered", async () => {
+    const { prefs } = await load();
+    expect(prefs.shareAdContext({}, net())).toBe(false);
+  });
+
+  it("sends a no given on this machine that the account has not got, and forgets it once told", async () => {
+    write({ adContext: false });
+    const { config, prefs } = await load();
+    const sent: unknown[] = [];
+    const told = settings({ adContext: false, adNetwork: true });
+    const out = await prefs.syncPreferences(
+      { saveSettings: async (x) => (sent.push(x), told) },
+      config.loadConfig(),
+      settings({ adContext: true, adNetwork: true }),
+    );
+    expect(sent).toEqual([{ ad_context: false }]);
+    expect(out.adContext).toBe(false);
+    expect(stored().adContext).toBeUndefined();
+  });
+
+  it("keeps a no the account could not be told, and holds it over the account's yes", async () => {
+    write({ adContext: false });
+    const { config, prefs } = await load();
+    const out = await prefs.syncPreferences({ saveSettings: async () => null }, config.loadConfig(), settings({ adContext: true, adNetwork: true }));
+    expect(out.adContext).toBe(false);
+    expect(stored().adContext).toBe(false);
+  });
+});
+
+describe("when the question about the ad is put", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const NOW = Date.UTC(2027, 0, 10);
+  const rule = (over: Record<string, unknown> = {}) => ({
+    ...settings(),
+    adNetwork: true,
+    freeUse: { required: true, allowed: false, transitionUntil: null },
+    ...over,
+  });
+
+  it("asks when the REPL opens only an account the rule applies to that never answered", async () => {
+    const { prefs } = await load();
+    expect(prefs.adConsentDue(rule(), "open", NOW)).toBe("start");
+    expect(prefs.adConsentDue(rule({ freeUse: { required: true, allowed: true, transitionUntil: NOW + DAY } }), "open", NOW)).toBe("start");
+    // Answered either way: never again when the REPL opens.
+    expect(prefs.adConsentDue(rule({ adContext: false }), "open", NOW)).toBeNull();
+    expect(prefs.adConsentDue(rule({ adContext: true }), "open", NOW)).toBeNull();
+    // Before the rule starts, and from a gateway that does not say: nothing.
+    expect(prefs.adConsentDue(rule({ freeUse: { required: false, allowed: true, transitionUntil: null } }), "open", NOW)).toBeNull();
+    expect(prefs.adConsentDue(rule({ freeUse: null }), "open", NOW)).toBeNull();
+    expect(prefs.adConsentDue(undefined, "open", NOW)).toBeNull();
+  });
+
+  it("after a no, asks again at a refused turn at most once every 30 days, and never after 'don't ask again'", async () => {
+    const { prefs } = await load();
+    const no = (askedAt: number | null, over: Record<string, unknown> = {}) => rule({ adContext: false, adAskedAt: askedAt, ...over });
+    expect(prefs.adConsentDue(no(null), "refused", NOW)).toBe("again");
+    expect(prefs.adConsentDue(no(NOW - 31 * DAY), "refused", NOW)).toBe("again");
+    expect(prefs.adConsentDue(no(NOW - 29 * DAY), "refused", NOW)).toBeNull();
+    expect(prefs.adConsentDue(no(NOW - 31 * DAY, { adAskAgain: false }), "refused", NOW)).toBeNull();
+    expect(prefs.adConsentDue(rule({ adContext: true }), "refused", NOW)).toBeNull();
   });
 });
 
@@ -124,8 +212,55 @@ describe("reading the settings body", () => {
         sponsor_line: false,
         limits: {},
       }),
-    ).toEqual({ model: "kimi-k3", efforts: { "kimi-k3": "high" }, name: null, instructions: "Be brief.", sponsorLine: false });
+    ).toEqual({
+      model: "kimi-k3",
+      efforts: { "kimi-k3": "high" },
+      name: null,
+      instructions: "Be brief.",
+      sponsorLine: false,
+      adContext: null,
+      adNetwork: false,
+      services: false,
+      adAskedAt: null,
+      adAskAgain: true,
+      freeUse: null,
+    });
     expect(parseAccountSettings(null)).toBeNull();
+    // The sponsored suggestions, in the terminal only where the gateway says so.
+    expect(parseAccountSettings({ sponsored_services: { terminal: true, web: false } })?.services).toBe(true);
+    expect(parseAccountSettings({ sponsored_services: { terminal: "yes" } })?.services).toBe(false);
     expect(parseAccountSettings({ sponsor_line: "no" })?.sponsorLine).toBeNull();
+    expect(
+      parseAccountSettings({
+        ad_context: false,
+        ad_network: true,
+        ad_context_asked_at: "2027-01-01T00:00:00.000Z",
+        ad_context_ask_again: false,
+        free_use: { required: true, allowed: true, transition_until: "2027-01-31T00:00:00.000Z" },
+      }),
+    ).toMatchObject({
+      adContext: false,
+      adNetwork: true,
+      adAskedAt: Date.UTC(2027, 0, 1),
+      adAskAgain: false,
+      freeUse: { required: true, allowed: true, transitionUntil: Date.UTC(2027, 0, 31) },
+    });
+    expect(parseAccountSettings({ ad_context: "yes", ad_network: 1, ad_context_asked_at: 5, free_use: { required: "x" } })).toMatchObject({
+      adContext: null,
+      adNetwork: false,
+      adAskedAt: null,
+      freeUse: null,
+    });
+  });
+});
+
+describe("whether the agent may offer a sponsored suggestion (2026-12-11)", () => {
+  it("only where the gateway allows it and the account said yes, and never after a no on this machine", async () => {
+    const { prefs } = await load();
+    const allowed = settings({ adNetwork: true, adContext: true, services: true });
+    expect(prefs.turnPreferences(allowed, {}).services).toBe(true);
+    expect(prefs.turnPreferences(allowed, { adContext: false }).services).toBe(false);
+    expect(prefs.turnPreferences(settings({ adNetwork: true, adContext: null, services: true }), {}).services).toBe(false);
+    expect(prefs.turnPreferences(settings({ adNetwork: true, adContext: true, services: false }), {}).services).toBe(false);
   });
 });

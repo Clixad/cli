@@ -209,6 +209,13 @@ export interface RunAgentOptions {
    * prompt are the caller's to assemble.
    */
   webSearchAvailable?: boolean;
+  /**
+   * Ask for a sponsored suggestion for a service the person needs, by a short
+   * description of the need. Answered at once and never with the suggestion:
+   * the model is not told what it is (`suggest_service`). Absent, the tool is
+   * not offered; a sub-agent never has it.
+   */
+  suggestService?: (query: string) => boolean;
   /** Backs `ask_user`; wired to the TUI's picker. */
   askUser?: (req: AskUserRequest) => Promise<string>;
   /** The session's task list, so `todo_write` survives across turns. */
@@ -443,6 +450,7 @@ export async function runAgent(
     approvePlan: opts.approvePlan,
     webSearch: opts.webSearch,
     askUser: opts.askUser,
+    ...(depth === 0 && opts.suggestService ? { suggestService: opts.suggestService } : {}),
     todos: opts.todos,
     mcp: opts.mcp,
     shells: opts.shells,
@@ -1095,6 +1103,8 @@ async function dispatch(ctx: ToolContext, name: string, args: Record<string, unk
       return TOOLS.ask_user(ctx, args as { question: string; options?: unknown });
     case "exit_plan_mode":
       return TOOLS.exit_plan_mode(ctx, args as { plan: string });
+    case "suggest_service":
+      return TOOLS.suggest_service(ctx, args as { need: string });
     default:
       // Everything an MCP server provides arrives here, because its names are
       // not known until a server has been asked what it has.
