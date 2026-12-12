@@ -94,7 +94,6 @@ function client(opts: { start?: Partial<AccountSettings>; refusals?: number; uns
       return state;
     },
     reportDirectImpressions: async () => 0,
-    reportAffiliateImpressions: async () => 0,
     reportSponsorViews: async () => 0,
     chatStream: async (): Promise<ChatTurn> => {
       turns += 1;

@@ -61,7 +61,6 @@ function hangingClient() {
     // and that is what these tests are about, since the house rotation is
     // only observable when nothing replaces it. The advertisements have their
     // own coverage in `direct-sponsor-tui.test.tsx`.
-    reportAffiliateImpressions: async () => 0,
     reportDirectImpressions: async () => 0,
     async chatStream(_m: ChatMessage[], _model: string, opts: ChatOptions): Promise<ChatTurn> {
       opts.onDelta?.("thinking");
@@ -79,14 +78,14 @@ function hangingClient() {
 
 /**
  * An ask answered with an advertisement in the top bar, for the mark tests
- * below: a fallback line, since the network's ad has been a box rather than a
- * line since 2026-12-10 (`direct-sponsor-tui.test.tsx`).
+ * below: a booked line, since the network's ad has been a box rather than a
+ * line since 2026-12-10 (`direct-sponsor-tui.test.tsx`) and there have been
+ * no fallback lines since 2026-12-12.
  */
 const AD_TEXT = "Acme Deploys — ship on Friday";
 const withAd = (): DirectAnswer => ({
   supported: true,
-  lines: [],
-  fallbacks: [{ format: "top_bar", text: AD_TEXT, serveToken: "tok_top_bar", clickUrl: "https://app.clixad.io/r/acme/t" }],
+  lines: [{ format: "top_bar", text: AD_TEXT, serveToken: "tok_top_bar", clickUrl: "https://app.clixad.io/go?c=acme" }],
 });
 
 /**

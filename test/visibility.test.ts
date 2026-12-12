@@ -76,7 +76,7 @@ describe("a booked line whose address is the only way to open it", () => {
     expect(MIN_LINKED_COPY_COLS).toBe(12);
   });
 
-  it("is not how an affiliate line is drawn: its address goes before its offer does", () => {
+  it("without the address required, the address goes before the offer does", () => {
     const row = sponsorRow(LINE, 80, "network", ADDRESS)!;
     expect(row.link).toBeNull();
   });

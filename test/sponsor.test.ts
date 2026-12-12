@@ -540,8 +540,8 @@ describe("how narrow an advertisement may go", () => {
 });
 
 describe("a line with a short address after it", () => {
-  const LINE = "Railway: $20 in credits at signup";
-  const LINK = "app.clixad.io/r/railway/t";
+  const LINE = "Acme Deploys: ship it on any Friday.";
+  const LINK = "app.clixad.io/a/k3p9xq";
 
   it("prints the whole line, then the address, and is still one row of the terminal's width", () => {
     for (const cols of [79, 80, 120]) {
@@ -568,10 +568,10 @@ describe("a line with a short address after it", () => {
   });
 
   it("goes on the card's label row, whole, and the copy keeps its own row", () => {
-    const card = sidebarCard("Railway: $20 credits when you sign up", SIDEBAR_MIN_COLS, "app.clixad.io/r/railway/c");
-    expect(card?.link).toBe("app.clixad.io/r/railway/c");
-    expect(card?.body).toBe("Railway: $20 credits when you sign up");
+    const card = sidebarCard("Acme Deploys: a preview per PR", SIDEBAR_MIN_COLS, "app.clixad.io/a/k3p9xq");
+    expect(card?.link).toBe("app.clixad.io/a/k3p9xq");
+    expect(card?.body).toBe("Acme Deploys: a preview per PR");
     // Too long for the label's row: left out, never cut.
-    expect(sidebarCard("x".repeat(20), SIDEBAR_MIN_COLS, `app.clixad.io/r/${"y".repeat(20)}/c`)?.link).toBeNull();
+    expect(sidebarCard("x".repeat(20), SIDEBAR_MIN_COLS, `app.clixad.io/a/${"y".repeat(30)}`)?.link).toBeNull();
   });
 });

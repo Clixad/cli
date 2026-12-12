@@ -180,7 +180,6 @@ import {
   type DirectLine,
   type GravityCard,
   type LinkMode,
-  type ServedDirectLine,
   type ServiceCard,
 } from "../sponsor/direct.ts";
 import { placeKey, VisibilityClock } from "../sponsor/visibility.ts";
@@ -1398,9 +1397,6 @@ export function App({
   // when the turn is over, and only if `drawnRef` saw it. `drawnId` is what
   // the frame records it under.
   const pendingDirectRef = useRef(new Map<AdFormat, { call: number; serveToken: string; drawnId: string }>());
-  // The same for a fallback line, drawn where nothing else was. Reported to a
-  // route of its own, only to be counted: it earns nothing.
-  const pendingFallbackRef = useRef(new Map<AdFormat, { call: number; serveToken: string; drawnId: string }>());
   // The network's ad on screen. Its impression is told to the gateway the
   // moment a frame first draws it, once (`fired`), which is what the network
   // counts an impression as, whenever that frame comes (a dialog up when it
@@ -2039,11 +2035,11 @@ export function App({
    *    dim chrome under a call that runs for seconds.
    *
    * One ask per turn, and the answer fills the places in one order: a booked
-   * line, then the network's ad, then a fallback. **The network's ad is alone
-   * on screen while it is up**: it goes in the top bar, nothing is drawn in the
-   * other two places that turn, and no fallback either. It is only asked for
-   * where nothing is booked, and it is drawn whole or not at all, in which
-   * case the fallbacks are drawn as if it had never come.
+   * line, then the network's ad; with neither, no place shows an
+   * advertisement. **One advertisement is on screen at most**: the network's
+   * ad is a box above the input with nothing in the other places, only asked
+   * for where nothing is booked and drawn whole or not at all, and of the
+   * booked lines only the first is drawn (the gateway sends one a turn).
    *
    * The gate is re-read every time rather than cached at mount: `NO_COLOR` and
    * the config file can both change under a long-lived session. It is also what
@@ -2129,27 +2125,6 @@ export function App({
         pendingDirectRef.current.set(format, { call, serveToken: line.serveToken, drawnId });
       };
 
-      // A fallback line, drawn where nothing else filled the place. The same
-      // fences as a booked line, the same `Ad` mark, and the short address
-      // printed after the line where it fits.
-      const paintFallback = (line: ServedDirectLine) => {
-        const { format } = line;
-        if (call !== sponsorCallRef.current) return;
-        if (!adFitsFormat(format, colsRef.current)) return;
-        if (format !== "top_bar" && modalOpenRef.current) return;
-        const drawnId = `fallback:${call}:${format}`;
-        const link = line.clickUrl;
-        const linkText = shortLinkText(link);
-        const extra = linkText ? { link, linkText } : { link };
-        if (format === "top_bar") {
-          if (!sponsorRow(line.text, colsRef.current, "network", linkText)) return;
-          setSponsor({ text: line.text, origin: "network", impressionId: drawnId, ...extra });
-        } else {
-          setAdSlots((slots) => ({ ...slots, [format]: { text: line.text, impressionId: drawnId, ...extra } }));
-        }
-        pendingFallbackRef.current.set(format, { call, serveToken: line.serveToken, drawnId });
-      };
-
       // The network's ad, as the box above the input and alone, or false when
       // it cannot be drawn whole at this width. Painted for the message it was
       // asked for even when that message's turn has already ended: the box
@@ -2177,9 +2152,9 @@ export function App({
         return true;
       };
 
-      // Booked lines first; where nothing is booked, the network's ad, alone;
-      // failing that, a fallback in every place that has one. The ask waits at
-      // most `DIRECT_ASK_TIMEOUT_MS`, and the house line is on screen while it
+      // A booked line first; where nothing is booked, the network's ad, alone;
+      // failing both, no advertisement. The ask waits at most
+      // `DIRECT_ASK_TIMEOUT_MS`, and the house line is on screen while it
       // does. A slot answered with `hold` stays empty: it is booked, and this
       // account has seen the booking enough for today.
       const fitting = AD_FORMATS.filter((format) => adFitsFormat(format, colsRef.current));
@@ -2214,7 +2189,6 @@ export function App({
         // An ask that failed carries nothing, so nothing but our own tip is
         // drawn this turn: a place somebody booked is never filled by guesswork.
         const direct = answer.lines;
-        const fallbacks = answer.fallbacks ?? [];
         // The places are measured from this moment: it is when a booked line
         // would have been painted.
         if (answer.measure && call === sponsorCallRef.current) {
@@ -2227,21 +2201,20 @@ export function App({
         if (adAsk !== adAskRef.current) return;
         // A booked place, shown or held, takes the box's place: it was bought
         // to be alone. With nothing booked and no new ad, the box on screen
-        // stays, and alone, so no fallback is drawn beside it.
+        // stays.
         if (direct.length > 0) {
           setNetAd(null);
           boxImpressionRef.current = null;
         } else if (netAdRef.current) return;
         if (call !== sponsorCallRef.current) return;
+        // One booked line at most, never two side by side: the gateway sends
+        // one a turn, and an answer with more is drawn as far as its first.
         for (const format of AD_FORMATS) {
           if (!adFitsFormat(format, colsRef.current)) continue;
           const booked = direct.find((line) => line.format === format);
-          if (booked && "hold" in booked) continue;
-          if (booked) paintDirect(booked);
-          else {
-            const fallback = fallbacks.find((line) => line.format === format);
-            if (fallback) paintFallback(fallback);
-          }
+          if (!booked || "hold" in booked) continue;
+          paintDirect(booked);
+          break;
         }
       })();
     },
@@ -2249,7 +2222,7 @@ export function App({
   );
 
   /**
-   * Report the booked and fallback lines this turn showed, now that it is over.
+   * Report the booked line this turn showed, now that it is over.
    *
    * **The timing is the whole point.** The gateway credits a booked line only
    * once the model call it was shown during has been settled, which happens
@@ -2265,14 +2238,12 @@ export function App({
    */
   const reportSponsor = useCallback(() => {
     const pendingDirect = [...pendingDirectRef.current.entries()];
-    const pendingFallback = [...pendingFallbackRef.current.entries()];
     const drawn = drawnRef.current;
     const clock = visibilityRef.current;
     const linkModes = linkModeRef.current;
     const measure = measureRef.current;
     const at = Date.now();
     pendingDirectRef.current = new Map();
-    pendingFallbackRef.current = new Map();
     drawnRef.current = new Set();
     measureRef.current = null;
     // Booked lines go in one call to their own route, under two filters: this
@@ -2299,11 +2270,6 @@ export function App({
       }));
       void client.reportSponsorViews(measure.token, places);
     }
-    // Fallback lines, the same way, to their own route.
-    const fallbackReports = pendingFallback
-      .filter(([, p]) => p.call === sponsorCallRef.current && drawn.has(p.drawnId))
-      .map(([format, p]) => ({ format, serveToken: p.serveToken }));
-    if (fallbackReports.length > 0) void client.reportAffiliateImpressions(fallbackReports);
   }, [client]);
 
   // ---- permissions --------------------------------------------------------

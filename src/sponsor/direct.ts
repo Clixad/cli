@@ -7,16 +7,16 @@
  * link to send a click through), or `hold` (the slot is booked and this
  * account has seen it enough today: show nothing else in it), or nothing.
  *
- * Where nothing is booked the answer may carry a network ad (`gravity`), and
- * a fallback line from our own list of referral programs for each place. The
- * order on screen is a booked line, then the network ad, then a fallback. The
- * network ad has rules of its own: it is a box above the input rather than a
- * line (`box.ts`), it is the only advertisement on screen while it is up, so
- * the other places stay empty and no fallback is drawn, and it is drawn whole
- * or not at all.
+ * Where nothing is booked the answer may carry a network ad (`gravity`). The
+ * order on screen is a booked line, then the network ad, and with neither a
+ * place shows no advertisement. The network ad has rules of its own: it is a
+ * box above the input rather than a line (`box.ts`), the other places stay
+ * empty while it is up, and it is drawn whole or not at all. **Only one
+ * advertisement is ever on screen**: the gateway answers one booked line a
+ * turn, the rest `hold`, and the reader of this answer draws one at most.
  *
- * Every one of them is an advertisement and is marked as one. None of the
- * three earns the person who sees it anything but a booked line.
+ * Both are advertisements and are marked as one. Only a booked line earns the
+ * person who sees it anything.
  *
  * The contract is the gateway's; this file is its reader, deliberately not an
  * import, because this program is bundled for npm and may import nothing but
@@ -43,8 +43,7 @@ export interface ServedDirectLine {
   /**
    * A booked line's short address, to print after the line where the
    * terminal cannot make the line itself a link, so it can be opened in every
-   * terminal. Absent from an older gateway and from a fallback line, whose own
-   * click address is already short.
+   * terminal. Absent from an older gateway.
    */
   shortUrl?: string;
 }
@@ -87,11 +86,6 @@ export interface DirectAnswer {
   /** False when the gateway does not know the route: stop asking this session. */
   supported: boolean;
   lines: DirectLine[];
-  /**
-   * The line for each place nothing is booked in, to show only where there is
-   * no network ad. Absent from an older gateway.
-   */
-  fallbacks?: ServedDirectLine[];
   /** A network ad for the box above the input, when nothing is booked. */
   gravity?: GravityCard;
   /**
@@ -252,24 +246,6 @@ export function parseDirectLines(body: unknown): DirectLine[] {
     if (!line) continue;
     out.push(line);
     seen.add(e.format);
-  }
-  return out;
-}
-
-/**
- * The answer's fallbacks, read by the same rules as a line to show: an entry
- * that is not exactly that shape is dropped, and a place appears at most once.
- * There is no `hold` among them: a place that is held has no fallback.
- */
-export function parseFallbackLines(body: unknown): ServedDirectLine[] {
-  const raw = (body as { fallbacks?: unknown } | null)?.fallbacks;
-  if (!Array.isArray(raw)) return [];
-  const out: ServedDirectLine[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const line = readServedLine(item as Record<string, unknown>);
-    if (!line || out.some((o) => o.format === line.format)) continue;
-    out.push(line);
   }
   return out;
 }

@@ -17,9 +17,9 @@
  *    not at all, that stays until the next message brings another, gives way
  *    to dialogs and to a short or narrow terminal, and whose impression is
  *    told once, when it is first drawn, through the gateway;
- *  - a fallback line is drawn only where nothing else filled the place,
- *    marked as an advertisement, with its short address after it where
- *    everything fits, and reported to its own route.
+ *  - only one advertisement is ever on screen: of several booked lines only
+ *    the first is drawn, and no fallback line exists since 2026-12-12, so a
+ *    place nothing fills shows no advertisement.
  */
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,13 +33,11 @@ import type { ChatTurn, GatewayClient, WalletInfo } from "../src/client.ts";
 import type { AdFormat } from "../src/sponsor/formats.ts";
 import {
   parseDirectLines,
-  parseFallbackLines,
   parseGravityCard,
   sanitizeAdText,
   shortLinkText,
   type DirectAnswer,
   type GravityCard,
-  type ServedDirectLine,
 } from "../src/sponsor/direct.ts";
 import { AD_LABEL, SIDEBAR_MIN_COLS } from "../src/sponsor/render.ts";
 import { BOX_MIN_COLS, BOX_MIN_ROWS } from "../src/sponsor/box.ts";
@@ -82,7 +80,6 @@ const BOOKED_TEXT = "Rehearsal GmbH: deploy previews in one click";
 function watchingClient() {
   const impressions: string[] = [];
   const direct: Array<Array<{ format: AdFormat; serveToken: string; visibleMs?: number; link?: string }>> = [];
-  const fallback: Array<Array<{ format: AdFormat; serveToken: string }>> = [];
   const views: Array<{ measure: string; places: Array<{ format: AdFormat; visibleMs: number }> }> = [];
   let release: () => void = () => {};
   const client = {
@@ -96,10 +93,6 @@ function watchingClient() {
       direct.push(items);
       return 0;
     },
-    reportAffiliateImpressions: async (items: Array<{ format: AdFormat; serveToken: string }>) => {
-      fallback.push(items);
-      return items.length;
-    },
     reportSponsorViews: async (measure: string, places: Array<{ format: AdFormat; visibleMs: number }>) => {
       views.push({ measure, places });
       return places.length;
@@ -111,7 +104,7 @@ function watchingClient() {
       throw new Error("turn over");
     },
   } as unknown as GatewayClient;
-  return { client, impressions, direct, fallback, views, release: () => release() };
+  return { client, impressions, direct, views, release: () => release() };
 }
 
 /** An asker that records what it was asked and answers `answer`. */
@@ -122,7 +115,7 @@ function asking(answer: DirectAnswer, asks: Array<{ formats: readonly AdFormat[]
   };
 }
 
-const booked = (format: AdFormat) => ({ format, text: BOOKED_TEXT, serveToken: `tok_${format}`, clickUrl: "https://clixad.onrender.com/r/x" });
+const booked = (format: AdFormat) => ({ format, text: BOOKED_TEXT, serveToken: `tok_${format}`, clickUrl: "https://clixad.onrender.com/go?c=x" });
 
 const mounted: Array<{ unmount: () => void }> = [];
 
@@ -194,21 +187,35 @@ describe("a booked line", () => {
     expect(impressions).toEqual([]);
   });
 
-  it("fills the card and the status bar too", async () => {
+  it("fills the status bar too, and the card", async () => {
+    for (const format of ["status_bar", "sidebar_card"] as const) {
+      const term = fakeTerminal(30, 120);
+      const { client, direct, release } = watchingClient();
+      mount(term, { client, initialTask: "go", sponsorDirect: asking({ supported: true, lines: [booked(format)] }, []) });
+      await settle(300);
+      expect(plain(term.output()), format).toContain(BOOKED_TEXT.slice(0, 20));
+      release();
+      await settle(150);
+      expect(direct, format).toEqual([[expect.objectContaining({ format })]]);
+      for (const app of mounted.splice(0)) app.unmount();
+    }
+  });
+
+  it("is only ever one on screen: an answer with two is drawn as far as its first (2026-12-12)", async () => {
     const term = fakeTerminal(30, 120);
     const { client, direct, release } = watchingClient();
     mount(term, {
       client,
       initialTask: "go",
-      sponsorDirect: asking({ supported: true, lines: [booked("sidebar_card"), booked("status_bar")] }, []),
+      sponsorDirect: asking({ supported: true, lines: [booked("top_bar"), booked("status_bar")] }, []),
     });
     await settle(300);
-    const out = plain(term.output());
-    expect(out.split(BOOKED_TEXT.slice(0, 20)).length - 1).toBeGreaterThanOrEqual(2);
+    const marked = lastFrame(term).filter((r) => r.includes(BOOKED_TEXT.slice(0, 20)));
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toContain(`${AD_LABEL} ·`);
     release();
     await settle(150);
-    expect(direct).toHaveLength(1);
-    expect(direct[0]!.map((d) => d.format).sort()).toEqual(["sidebar_card", "status_bar"]);
+    expect(direct).toEqual([[expect.objectContaining({ format: "top_bar" })]]);
   });
 
   it("is not reported when the turn ends before it was drawn", async () => {
@@ -226,21 +233,22 @@ describe("a booked line", () => {
 });
 
 describe("hold, nothing booked, and an older gateway", () => {
-  it("a hold leaves the slot without an advertisement, and no fallback either", async () => {
+  it("a hold leaves the slot without an advertisement, and the other places too", async () => {
     const term = fakeTerminal(30, 120);
-    const { client, fallback, release } = watchingClient();
+    const { client, direct, release } = watchingClient();
     mount(term, {
       client,
       initialTask: "go",
-      sponsorDirect: asking({ supported: true, lines: [{ format: "top_bar", hold: true }], fallbacks: ALL_FALLBACKS.slice(1) }, []),
+      sponsorDirect: asking({ supported: true, lines: [{ format: "top_bar", hold: true }] }, []),
     });
     await settle(300);
     const top = lastFrame(term).find((r) => r.includes("✦ clixad ·"));
     expect(top).toBeTruthy();
     expect(top).not.toContain(`${AD_LABEL} ·`);
+    expect(lastFrame(term).some((r) => r.includes(`${AD_LABEL} ·`))).toBe(false);
     release();
     await settle(150);
-    expect(fallback.flat().map((f) => f.format).sort()).toEqual(["sidebar_card", "status_bar"]);
+    expect(direct).toEqual([]);
   });
 
   it("nothing booked and nothing else leaves our own tip, and no advertisement anywhere", async () => {
@@ -277,10 +285,11 @@ describe("a booked line's link", () => {
     });
     await settle(300);
     const raw = term.output();
-    expect(raw).toContain(`\u001b]8;;https://clixad.onrender.com/r/x\u0007`);
+    expect(raw).toContain(`\u001b]8;;https://clixad.onrender.com/go?c=x\u0007`);
     expect(clearCount(term)).toBe(0);
+    // One line on screen, never two (2026-12-12).
     const rows = lastFrame(term).filter((r) => r.includes(BOOKED_TEXT));
-    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows).toHaveLength(1);
   });
 
   it("is plain text everywhere else", async () => {
@@ -371,11 +380,11 @@ describe("measured the way the market measures it (2026-11-07)", () => {
 describe("an ask that fails", () => {
   it("draws nothing but our own tip that turn, whatever the last answer was", async () => {
     const term = fakeTerminal(30, 120);
-    const { client, fallback, release } = watchingClient();
+    const { client, direct, release } = watchingClient();
     let n = 0;
     const flaky = async (): Promise<DirectAnswer> => {
       n += 1;
-      if (n === 1) return { supported: true, lines: [{ format: "top_bar", hold: true }], fallbacks: ALL_FALLBACKS.slice(1) };
+      if (n === 1) return { supported: true, lines: [booked("status_bar")] };
       return { supported: true, lines: [], failed: true };
     };
     const stdin = fakeStdin();
@@ -383,7 +392,7 @@ describe("an ask that fails", () => {
     await settle(250);
     release();
     await settle(150);
-    expect(fallback).toHaveLength(1);
+    expect(direct).toHaveLength(1);
     // A second turn, whose ask fails: nothing is drawn but the tip.
     stdin.send("again");
     await settle(40);
@@ -393,7 +402,7 @@ describe("an ask that fails", () => {
     expect(lastFrame(term).some((r) => r.includes(`${AD_LABEL} ·`))).toBe(false);
     release();
     await settle(100);
-    expect(fallback).toHaveLength(1);
+    expect(direct).toHaveLength(1);
   });
 });
 
@@ -422,126 +431,6 @@ describe("reading the answer", () => {
     expect(sanitizeAdText("zero​width⁠join")).toBe("zerowidthjoin");
     expect(sanitizeAdText("two\nlines\r\there")).toBe("two lines here");
     expect(sanitizeAdText("\u0007bell\u009bcsi")).toBe("bell csi");
-  });
-});
-
-// ---- fallback lines ------------------------------------------------------------
-
-const FALLBACK: Record<AdFormat, string> = {
-  top_bar: "Railway: $20 in credits at signup",
-  sidebar_card: "Railway: $20 credits when you sign up",
-  status_bar: "$300 Vultr credit to test, 30 days",
-};
-const SLOT_CODE: Record<AdFormat, string> = { top_bar: "t", sidebar_card: "c", status_bar: "s" };
-const fallbackFor = (format: AdFormat): ServedDirectLine => ({
-  format,
-  text: FALLBACK[format],
-  serveToken: `aff_${format}`,
-  clickUrl: `https://app.clixad.io/r/${format === "status_bar" ? "vultr" : "railway"}/${SLOT_CODE[format]}`,
-});
-const ALL_FALLBACKS = (["top_bar", "sidebar_card", "status_bar"] as const).map(fallbackFor);
-
-describe("a fallback line", () => {
-  afterEach(() => {
-    delete process.env.FORCE_HYPERLINK;
-  });
-
-  it("fills every place nothing else fills, marked as an advertisement, with its short address after it", async () => {
-    const term = fakeTerminal(30, 120);
-    const { client, impressions, direct, fallback, release } = watchingClient();
-    mount(term, {
-      client,
-      initialTask: "go",
-      sponsorDirect: asking({ supported: true, lines: [], fallbacks: ALL_FALLBACKS }, []),
-    });
-    await settle(300);
-
-    const rows = lastFrame(term);
-    const top = rows.find((r) => r.includes(FALLBACK.top_bar));
-    expect(top).toContain(`${AD_LABEL} · ${FALLBACK.top_bar} · app.clixad.io/r/railway/t`);
-    expect(rows.some((r) => r.includes(`${FALLBACK.status_bar} · app.clixad.io/r/vultr/s`))).toBe(true);
-    // The card: the address on the label's row, the copy whole on its own.
-    expect(rows.some((r) => r.includes(`✦ ${AD_LABEL} · app.clixad.io/r/railway/c`))).toBe(true);
-    expect(rows.some((r) => r.includes(FALLBACK.sidebar_card))).toBe(true);
-    expect(clearCount(term)).toBe(0);
-
-    release();
-    await settle(150);
-    // Reported to its own route, once, and never as a booked line.
-    expect(fallback).toHaveLength(1);
-    expect(fallback[0]!.map((f) => f.serveToken).sort()).toEqual(["aff_sidebar_card", "aff_status_bar", "aff_top_bar"]);
-    expect(direct).toEqual([]);
-    expect(impressions).toEqual([]);
-  });
-
-  it("never takes a booked or held place, even if one arrives for it", async () => {
-    const term = fakeTerminal(30, 120);
-    const { client, fallback, release } = watchingClient();
-    mount(term, {
-      client,
-      initialTask: "go",
-      sponsorDirect: asking(
-        {
-          supported: true,
-          lines: [booked("top_bar"), { format: "status_bar", hold: true }],
-          fallbacks: ALL_FALLBACKS,
-        },
-        [],
-      ),
-    });
-    await settle(300);
-    const out = plain(term.output());
-    expect(out).toContain(BOOKED_TEXT);
-    expect(out).not.toContain(FALLBACK.top_bar);
-    expect(out).not.toContain(FALLBACK.status_bar);
-    release();
-    await settle(150);
-    expect(fallback.flat().map((f) => f.format)).toEqual(["sidebar_card"]);
-  });
-
-  it("replaces our own tip in the top bar, and the tip stays when there is no fallback", async () => {
-    const withTerm = fakeTerminal(30, 120);
-    mount(withTerm, {
-      initialTask: "go",
-      sponsorDirect: asking({ supported: true, lines: [], fallbacks: [fallbackFor("top_bar")] }, []),
-    });
-    await settle(300);
-    const withRow = lastFrame(withTerm).find((r) => r.includes("✦"));
-    expect(withRow).toContain(FALLBACK.top_bar);
-
-    for (const app of mounted.splice(0)) app.unmount();
-    const without = fakeTerminal(30, 120);
-    mount(without, { initialTask: "go", sponsorDirect: asking({ supported: true, lines: [] }, []) });
-    await settle(300);
-    const row = lastFrame(without).find((r) => r.includes("✦"));
-    expect(row).toContain("✦ clixad ·");
-    expect(row).not.toContain(`${AD_LABEL} ·`);
-  });
-
-  it("drops the address, never the offer, when the terminal is too narrow for both", async () => {
-    const term = fakeTerminal(30, 60);
-    mount(term, {
-      initialTask: "go",
-      sponsorDirect: asking({ supported: true, lines: [], fallbacks: [fallbackFor("top_bar")] }, []),
-    });
-    await settle(300);
-    const row = lastFrame(term).find((r) => r.includes(FALLBACK.top_bar));
-    expect(row).toBeTruthy();
-    expect(row).not.toContain("app.clixad.io");
-    expect(clearCount(term)).toBe(0);
-  });
-
-  it("is a link to the short address where the terminal understands one, and still one row", async () => {
-    process.env.FORCE_HYPERLINK = "1";
-    const term = fakeTerminal(30, 120);
-    mount(term, {
-      initialTask: "go",
-      sponsorDirect: asking({ supported: true, lines: [], fallbacks: [fallbackFor("top_bar")] }, []),
-    });
-    await settle(300);
-    expect(term.output()).toContain("\u001b]8;;https://app.clixad.io/r/railway/t\u0007");
-    expect(clearCount(term)).toBe(0);
-    expect(lastFrame(term).filter((r) => r.includes(FALLBACK.top_bar))).toHaveLength(1);
   });
 });
 
@@ -580,14 +469,14 @@ describe("the network's ad, as a box above the input (2026-12-10)", () => {
     delete process.env.FORCE_HYPERLINK;
   });
 
-  it("is a box right above the input, marked first, the width of the terminal, and alone: no fallback and nothing in the other places", async () => {
+  it("is a box right above the input, marked first, the width of the terminal, and alone: nothing in the other places", async () => {
     const term = fakeTerminal(30, 120);
-    const { client, impressions, fallback, release } = watchingClient();
+    const { client, impressions, release } = watchingClient();
     const boxes: boolean[] = [];
     mount(term, {
       client,
       initialTask: "go",
-      sponsorDirect: askingBox({ supported: true, lines: [], fallbacks: ALL_FALLBACKS, gravity: GRAVITY }, boxes),
+      sponsorDirect: askingBox({ supported: true, lines: [], gravity: GRAVITY }, boxes),
     });
     await settle(300);
     expect(boxes).toEqual([true]);
@@ -602,14 +491,11 @@ describe("the network's ad, as a box above the input (2026-12-10)", () => {
     // Right above the input: the row under the box is the input's top rule.
     const bottom = rows.indexOf(box[box.length - 1]!);
     expect(promptRow(rows)).toBe(bottom + 2);
-    const out = plain(term.output());
-    for (const text of Object.values(FALLBACK)) expect(out).not.toContain(text);
     // One advertisement mark on screen, the box's.
     expect(rows.filter((r) => r.includes(`${AD_LABEL} ·`)).length).toBe(0);
     expect(clearCount(term)).toBe(0);
     release();
     await settle(150);
-    expect(fallback).toEqual([]);
     expect(impressions).toEqual([GRAVITY.impressionPath]);
   });
 
@@ -659,7 +545,7 @@ describe("the network's ad, as a box above the input (2026-12-10)", () => {
     const answers: DirectAnswer[] = [
       { supported: true, lines: [], gravity: GRAVITY },
       { supported: true, lines: [], gravity: SECOND },
-      { supported: true, lines: [], fallbacks: ALL_FALLBACKS },
+      { supported: true, lines: [] },
       { supported: true, lines: [booked("status_bar")] },
     ];
     const stdin = fakeStdin();
@@ -691,10 +577,10 @@ describe("the network's ad, as a box above the input (2026-12-10)", () => {
     await send("second");
     expect(boxRows(lastFrame(term)).join("\n")).toContain(SECOND.headline);
     expect(boxRows(lastFrame(term)).join("\n")).not.toContain(GRAVITY.headline);
-    // No new ad: the one on screen stays, and alone, so no fallback either.
+    // No new ad: the one on screen stays, and alone.
     await send("third");
     expect(boxRows(lastFrame(term)).join("\n")).toContain(SECOND.headline);
-    expect(plain(term.output())).not.toContain(FALLBACK.top_bar);
+    expect(lastFrame(term).some((r) => r.includes(`${AD_LABEL} ·`))).toBe(false);
     // A booked line, in any place: the box goes.
     await send("fourth");
     expect(boxRows(lastFrame(term))).toEqual([]);
@@ -778,7 +664,7 @@ describe("the network's ad, as a box above the input (2026-12-10)", () => {
     expect(clearCount(term)).toBe(0);
   });
 
-  it("is not asked for, and not drawn or told, where the terminal is too narrow or too short for it; the fallback takes the place", async () => {
+  it("is not asked for, and not drawn or told, where the terminal is too narrow or too short for it; our tip stays", async () => {
     for (const [height, width] of [
       [30, BOX_MIN_COLS - 1],
       [BOX_MIN_ROWS - 1, 120],
@@ -789,12 +675,12 @@ describe("the network's ad, as a box above the input (2026-12-10)", () => {
       mount(term, {
         client,
         initialTask: "go",
-        sponsorDirect: askingBox({ supported: true, lines: [], fallbacks: [fallbackFor("top_bar")], gravity: GRAVITY }, boxes),
+        sponsorDirect: askingBox({ supported: true, lines: [], gravity: GRAVITY }, boxes),
       });
       await settle(300);
       expect(boxes, `${height}x${width}`).toEqual([false]);
       expect(plain(term.output())).not.toContain("Northwind");
-      expect(lastFrame(term).some((r) => r.includes(FALLBACK.top_bar))).toBe(true);
+      expect(lastFrame(term).some((r) => r.includes(`${AD_LABEL} ·`))).toBe(false);
       release();
       await settle(150);
       expect(impressions).toEqual([]);
@@ -919,27 +805,13 @@ describe("reading the network's ad", () => {
   });
 });
 
-describe("reading the fallbacks", () => {
-  it("reads them by the line rules, one per place, and never a hold", () => {
-    const lines = parseFallbackLines({
-      fallbacks: [
-        { format: "top_bar", text: "ok", serve_token: "t", click_url: "https://app.clixad.io/r/a/t" },
-        { format: "top_bar", text: "second", serve_token: "t", click_url: "https://app.clixad.io/r/b/t" },
-        { format: "status_bar", hold: true },
-        { format: "sidebar_card", text: "x", serve_token: "t", click_url: "ftp://x.test" },
-      ],
-    });
-    expect(lines).toEqual([{ format: "top_bar", text: "ok", serveToken: "t", clickUrl: "https://app.clixad.io/r/a/t" }]);
-    expect(parseFallbackLines({ lines: [] })).toEqual([]);
-    expect(parseFallbackLines(null)).toEqual([]);
-  });
-
+describe("printing a short address", () => {
   it("prints an address only when it is exactly where a click goes, and short", () => {
-    expect(shortLinkText("https://app.clixad.io/r/railway/t")).toBe("app.clixad.io/r/railway/t");
+    expect(shortLinkText("https://app.clixad.io/a/k3p9xq")).toBe("app.clixad.io/a/k3p9xq");
     // A signed click address is long and carries a query: never printed.
     expect(shortLinkText("https://app.clixad.io/go?c=abc.def")).toBeUndefined();
-    expect(shortLinkText("http://app.clixad.io/r/railway/t")).toBeUndefined();
-    expect(shortLinkText(`https://app.clixad.io/r/${"x".repeat(40)}/t`)).toBeUndefined();
+    expect(shortLinkText("http://app.clixad.io/a/k3p9xq")).toBeUndefined();
+    expect(shortLinkText(`https://app.clixad.io/a/${"x".repeat(40)}`)).toBeUndefined();
     expect(shortLinkText("not a url")).toBeUndefined();
   });
 });

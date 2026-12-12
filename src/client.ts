@@ -8,7 +8,7 @@ import type { CliConfig } from "./config.ts";
 import { VERSION } from "./version.ts";
 import { parseTaskShape, type TaskShape } from "./estimate.ts";
 import type { AdFormat } from "./sponsor/formats.ts";
-import { parseDirectLines, parseFallbackLines, parseGravityCard, parseMeasure, parseServiceCard, type DirectAnswer, type LinkMode, type ServiceCard } from "./sponsor/direct.ts";
+import { parseDirectLines, parseGravityCard, parseMeasure, parseServiceCard, type DirectAnswer, type LinkMode, type ServiceCard } from "./sponsor/direct.ts";
 import {
   EdgeBlockedError,
   EdgeOutageError,
@@ -2152,13 +2152,11 @@ export class GatewayClient {
       if (res.status === 404) return { supported: false, lines: [] };
       if (!res.ok) return { supported: true, lines: [], failed: true };
       const body = await res.json();
-      const fallbacks = parseFallbackLines(body);
       const measure = parseMeasure(body);
       const gravity = parseGravityCard(body);
       return {
         supported: true,
         lines: parseDirectLines(body),
-        ...(fallbacks.length > 0 ? { fallbacks } : {}),
         ...(measure ? { measure } : {}),
         ...(gravity ? { gravity } : {}),
       };
@@ -2239,31 +2237,6 @@ export class GatewayClient {
         headers: this.headers(),
         ...(signal ? { signal } : {}),
         body: JSON.stringify({ measure, places: places.map((p) => ({ format: p.format, visible_ms: Math.round(p.visibleMs) })) }),
-      });
-      if (!res.ok) return 0;
-      const body = (await res.json()) as { counted?: unknown };
-      return typeof body.counted === "number" ? body.counted : 0;
-    } catch {
-      return 0;
-    }
-  }
-
-  /**
-   * Report the fallback lines a turn drew, in one call, after the turn is
-   * over. They are counted and earn nothing, because nobody pays for them being
-   * shown, so this answers how many were counted. Never throws.
-   */
-  async reportAffiliateImpressions(
-    impressions: ReadonlyArray<{ format: AdFormat; serveToken: string }>,
-    signal?: AbortSignal,
-  ): Promise<number> {
-    if (impressions.length === 0) return 0;
-    try {
-      const res = await gatewayFetch(`${this.config.gatewayUrl}/v1/sponsor/affiliate/impression`, {
-        method: "POST",
-        headers: this.headers(),
-        ...(signal ? { signal } : {}),
-        body: JSON.stringify({ impressions: impressions.map((i) => ({ format: i.format, serve_token: i.serveToken })) }),
       });
       if (!res.ok) return 0;
       const body = (await res.json()) as { counted?: unknown };
