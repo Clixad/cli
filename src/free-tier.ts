@@ -27,10 +27,10 @@ const turns = (n: number) => `about ${n.toLocaleString("en-US")} turn${n === 1 ?
  * said of the limit as a whole.
  */
 export const HOW_IT_WORKS = {
-  freeLimit: "The budget models are free every day up to a daily limit, which resets at 00:00 UTC.",
+  freeLimit: "The models marked free are free every day up to a daily limit, which resets at 00:00 UTC.",
   raise: "Our own surveys and the daily login streak raise the limit, each for that day and the next.",
   credits: "You earn credits on the offer walls or buy them. They work on every model and do not expire.",
-  order: "Budget models use the free limit first, then credits.",
+  order: "Free models use the free limit first, then credits.",
   oldBonus: "Bonus credits from before 14 November stay in your balance and work on budget models.",
 } as const;
 
@@ -88,7 +88,7 @@ export function walletSummaryLines(o: {
   } else if (o.free && o.free.daily_credits > 0) {
     lines.push(
       o.free.credits_left > 0
-        ? `free limit: ${n(o.free.credits_left)} left today on the budget models`
+        ? `free limit: ${n(o.free.credits_left)} left today on the free models`
         : "free limit: used up today, back at 00:00 UTC",
     );
   }
@@ -209,7 +209,7 @@ export function freeHelpLine(
   if (free.credits_left <= 0) return { label: "free limit", desc: `used up today, back at 00:00 UTC${search}` };
   return {
     label: "free limit",
-    desc: `${free.credits_left.toLocaleString("en-US")} left today on ${free.models.length} budget models · /model switches${search}`,
+    desc: `${free.credits_left.toLocaleString("en-US")} left today on ${free.models.length} free models · /model switches${search}`,
   };
 }
 

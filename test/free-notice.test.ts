@@ -143,7 +143,7 @@ describe("/help", () => {
     expect(freeHelpLine(PAUSED)).toBeUndefined();
     expect(helpText(freeHelpLine(undefined))).toBe(helpText());
     // How the free limit and credits fit leads, then the commands.
-    expect(helpText().split("\n")[0]).toContain("The budget models are free every day up to a daily limit");
+    expect(helpText().split("\n")[0]).toContain("The models marked free are free every day up to a daily limit");
     expect(helpText()).toContain("/help");
   });
 
@@ -191,7 +191,7 @@ describe("/wallet's first lines (2026-11-16)", () => {
   it("says the free limit and the credits apart, with no expiry beside either", () => {
     const lines = walletSummaryLines({ balance: 120_000, free: { ...FREE, credits_left: 45_000 }, premium: { unlocked: false, credits: 120_000 } });
     expect(lines).toEqual([
-      "free limit: 45,000 left today on the budget models",
+      "free limit: 45,000 left today on the free models",
       "credits: 120,000 · they work on every model and do not expire",
     ]);
     expect(lines.join(" ")).not.toMatch(/tomorrow|expires|free usage/);

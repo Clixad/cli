@@ -19,7 +19,7 @@ export const CREDIT_MODEL_NOTICE_ID = "credit-model-2026-11-14";
  * and the REPL's other lines already quote them.
  */
 export const CREDIT_MODEL_NOTICE =
-  "Since 14 November the budget models are free every day up to a daily limit, and our own surveys and\n" +
+  "Since 14 November the models marked free are free every day up to a daily limit, and our own surveys and\n" +
   "  the daily login streak raise that limit instead of adding credits. Credits you already have stay in\n" +
   "  your balance and work as before.";
 

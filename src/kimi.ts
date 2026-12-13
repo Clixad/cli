@@ -62,8 +62,10 @@ export const CONTEXT_TOKENS: Record<string, number> = {
   "claude-sonnet-5": 1_000_000,
   // Retired on 2026-10-12 for Claude Haiku 5.5.
   "claude-haiku-4.5": 24_000,
-  // Retired on 2026-11-14 for GPT-6 Luna and Claude Fable 5.2.
-  "gemini-2.5-flash-lite": 78_000,
+  // Retired on 2026-11-14 for GPT-6 Luna, and served by DeepSeek V4.1 Flash
+  // since 2026-12-13, when GPT-6 Luna stopped being free.
+  "gemini-2.5-flash-lite": 1_048_576,
+  // Retired on 2026-11-14 for Claude Fable 5.2.
   "claude-fable-5.1": 1_000_000,
   // Retired on 2026-11-16 for DeepSeek V4.1 Flash, same window.
   "deepseek-v4-flash": 1_048_576,
