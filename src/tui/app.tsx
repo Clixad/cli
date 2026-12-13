@@ -6391,21 +6391,23 @@ export interface StatusUsable {
 
 /**
  * The phrasings of the locked clause, longest first: what is held back and
- * until when, in fewer words each time. Empty when nothing is held back.
+ * when it can be spent, in fewer words each time. Empty when nothing is held
+ * back.
+ *
+ * Said as what happens to the credits, never as a rule's name (2026-12-13):
+ * "259,491 bonus locked, 63 usable from 00:00 UTC" was this row before, and
+ * the 63 (what today's spending gives back at the reset) read as a fault.
+ * The row beside it already says what can be spent now.
  */
 export function lockedPhrasings(u: StatusUsable | undefined): string[] {
   if (!u || u.locked <= 0) return [];
-  const n = (v: number) => v.toLocaleString("en-US");
-  const locked = `${n(u.locked)} bonus locked`;
-  if (u.kind === "premium") return [`${locked} on premium`, locked];
-  // All of it back at the reset, or only a day's limit of it: the longest
-  // phrasing never says "until 00:00 UTC" about credits that wait longer.
-  const back = u.afterReset - u.credits;
-  return back >= u.locked
-    ? [`${locked} until 00:00 UTC`, locked]
-    : back > 0
-      ? [`${locked}, ${n(back)} usable from 00:00 UTC`, locked]
-      : [locked];
+  const n = u.locked.toLocaleString("en-US");
+  if (u.kind === "premium") return [`${n} only on budget models`, `${n} not on premium`];
+  // All of it back at the reset, or only a day's limit of it: no phrasing
+  // says "00:00 UTC" about credits that wait longer.
+  return u.afterReset - u.credits >= u.locked
+    ? [`${n} more from 00:00 UTC`, `${n} at 00:00 UTC`]
+    : [`${n} more on later days`, `${n} later`];
 }
 
 /**
@@ -6421,13 +6423,15 @@ export function walletUsableLines(balance: number, f: Spendable): string[] {
   const lines = [`usable now: ${n(budget)} credits on budget models, ${n(premium)} on premium models`];
   const locked = balance - budget;
   if (locked > 0) {
-    const back = Math.min(balance, Math.max(budget, f.budgetAfterReset)) - budget;
+    // What a budget call may spend from 00:00 UTC, said as that figure: the
+    // difference from now is only what today's spending gives back.
+    const afterReset = Math.min(balance, Math.max(budget, f.budgetAfterReset));
     lines.push(
-      back >= locked
-        ? `${n(locked)} bonus credits are over today's limit for bonus credits and become usable at 00:00 UTC`
-        : back > 0
-          ? `${n(locked)} bonus credits are over today's limit for bonus credits: ${n(back)} become usable at 00:00 UTC, the rest on later days`
-          : `${n(locked)} bonus credits are over today's limit for bonus credits`,
+      afterReset >= balance
+        ? `${n(locked)} more become usable at 00:00 UTC (a daily limit applies to them)`
+        : afterReset > budget
+          ? `${n(locked)} more come over the next days: from 00:00 UTC ${n(afterReset)} are usable, the other ${n(balance - afterReset)} on later days (a daily limit applies to them)`
+          : `${n(locked)} more become usable on later days (a daily limit applies to them)`,
     );
   }
   return lines;

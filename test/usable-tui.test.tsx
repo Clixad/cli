@@ -112,7 +112,7 @@ describe("the usable figure on the status line", () => {
     const { lastFrame } = open(BUDGET, script);
     await tick(100);
     const status = statusRow(lastFrame());
-    expect(status).toContain("0 cr usable · 33,396 bonus locked until 00:00 UTC");
+    expect(status).toContain("0 cr usable · 33,396 more from 00:00 UTC");
     expect(status).not.toContain("33,396 cr");
     // Figures that came with the startup wallet need no read of their own.
     expect(script.walletReads).toEqual([]);
@@ -125,8 +125,8 @@ describe("the usable figure on the status line", () => {
       walletReads: [],
     };
     const { lastFrame } = open(PREMIUM, script);
-    await frameIn(lastFrame, { has: ["500 cr usable · 32,896 bonus locked on premium"] });
-    expect(strip(lastFrame() ?? "")).toContain("500 cr usable · 32,896 bonus locked on premium");
+    await frameIn(lastFrame, { has: ["500 cr usable · 32,896 only on budget models"] });
+    expect(strip(lastFrame() ?? "")).toContain("500 cr usable · 32,896 only on budget models");
   });
 
   it("says when only a day's limit of the locked credits comes back at the reset", async () => {
@@ -136,8 +136,8 @@ describe("the usable figure on the status line", () => {
       walletReads: [],
     };
     const { lastFrame } = open(BUDGET, script);
-    await frameIn(lastFrame, { has: ["37 cr usable · 55,321 bonus locked, 40,000 usable from 00:00 UTC"] });
-    expect(strip(lastFrame() ?? "")).toContain("37 cr usable · 55,321 bonus locked, 40,000 usable from 00:00 UTC");
+    await frameIn(lastFrame, { has: ["37 cr usable · 55,321 more on later days"] });
+    expect(strip(lastFrame() ?? "")).toContain("37 cr usable · 55,321 more on later days");
   });
 
   it("shows the balance as it always did when nothing is held back", async () => {
@@ -163,7 +163,7 @@ describe("the usable figure on the status line", () => {
     await frameIn(view.lastFrame, { has: ["10,000 cr usable"] });
     expect(strip(view.lastFrame() ?? "")).toContain("10,000 cr usable");
     await turn(view);
-    expect(strip(view.lastFrame() ?? "")).toContain("6,000 cr usable · 23,396 bonus locked until 00:00 UTC");
+    expect(strip(view.lastFrame() ?? "")).toContain("6,000 cr usable · 23,396 more from 00:00 UTC");
     expect(script.walletReads).toEqual([]);
   });
 
@@ -181,7 +181,7 @@ describe("the usable figure on the status line", () => {
     await turn(view);
     await tick(100);
     expect(script.walletReads).toEqual([{ premium: true }]);
-    expect(strip(view.lastFrame() ?? "")).toContain("0 cr usable · 32,321 bonus locked until 00:00 UTC");
+    expect(strip(view.lastFrame() ?? "")).toContain("0 cr usable · 32,321 more from 00:00 UTC");
   });
 
   it("never shows figures for another balance, even when no new ones can be had", async () => {
@@ -227,7 +227,7 @@ describe("the usable figure on the status line", () => {
     await turn(view);
     const out = strip(view.lastFrame() ?? "");
     for (const line of message.split("\n")) expect(out.replace(/\s+/g, " ")).toContain(line);
-    expect(out).toContain("0 cr usable · 33,396 bonus locked until 00:00 UTC");
+    expect(out).toContain("0 cr usable · 33,396 more from 00:00 UTC");
   });
 });
 
@@ -237,11 +237,12 @@ describe("the row stays one row", () => {
   it("gives up the locked clause's words before the usable figure", () => {
     const row = (cols: number) =>
       statusLine({ model: BUDGET, balance: 33_396, usable, spent: 0, contextPct: 0, minutes: 0 }, cols);
-    expect(row(120)).toContain("1,200 cr usable · 32,196 bonus locked until 00:00 UTC");
-    expect(row(56)).toContain("1,200 cr usable · 32,196 bonus locked");
-    expect(row(56)).not.toContain("00:00");
+    expect(row(120)).toContain("1,200 cr usable · 32,196 more from 00:00 UTC");
+    expect(row(56)).toContain("1,200 cr usable · 32,196 more from 00:00 UTC");
+    expect(row(52)).toContain("1,200 cr usable · 32,196 at 00:00 UTC");
+    expect(row(44)).not.toContain("00:00");
     expect(row(28)).toContain("1,200 cr usable");
-    expect(row(28)).not.toContain("locked");
+    expect(row(28)).not.toContain("32,196");
     for (const cols of [20, 28, 40, 48, 60, 80, 120]) expect(visibleLength(row(cols))).toBeLessThanOrEqual(cols);
   });
 
@@ -265,7 +266,7 @@ describe("the row stays one row", () => {
   it("says nothing is locked when nothing is", () => {
     expect(lockedPhrasings(undefined)).toEqual([]);
     expect(lockedPhrasings({ ...usable, locked: 0 })).toEqual([]);
-    expect(lockedPhrasings({ kind: "budget", credits: 0, locked: 500, afterReset: 0 })).toEqual(["500 bonus locked"]);
+    expect(lockedPhrasings({ kind: "budget", credits: 0, locked: 500, afterReset: 0 })).toEqual(["500 more on later days", "500 later"]);
   });
 });
 
@@ -273,10 +274,10 @@ describe("/wallet", () => {
   it("says what can be spent on each kind of model, and when the rest comes back", () => {
     expect(walletUsableLines(33_396, { budget: 0, premium: 0, budgetAfterReset: 33_396 })).toEqual([
       "usable now: 0 credits on budget models, 0 on premium models",
-      "33,396 bonus credits are over today's limit for bonus credits and become usable at 00:00 UTC",
+      "33,396 more become usable at 00:00 UTC (a daily limit applies to them)",
     ]);
     expect(walletUsableLines(55_358, { budget: 37, premium: 37, budgetAfterReset: 40_037 })[1]).toBe(
-      "55,321 bonus credits are over today's limit for bonus credits: 40,000 become usable at 00:00 UTC, the rest on later days",
+      "55,321 more come over the next days: from 00:00 UTC 40,037 are usable, the other 15,321 on later days (a daily limit applies to them)",
     );
     // Only premium held back: one line, nothing about a reset that does not apply.
     expect(walletUsableLines(25_000, { budget: 25_000, premium: 0, budgetAfterReset: 25_000 })).toEqual([
@@ -296,10 +297,10 @@ describe("/wallet", () => {
     view.stdin.write("/wallet");
     await tick();
     view.stdin.write("\r");
-    await frameIn(view.lastFrame, { has: ["usable now: 0 credits on budget models, 0 on premium models", "33,396 bonus credits are over today's limit for bonus credits and become usable at 00:00 UTC"] });
+    await frameIn(view.lastFrame, { has: ["usable now: 0 credits on budget models, 0 on premium models", "33,396 more become usable at 00:00 UTC (a daily limit applies to them)"] });
     const out = strip(view.lastFrame() ?? "");
     expect(out).toContain("usable now: 0 credits on budget models, 0 on premium models");
-    expect(out).toContain("33,396 bonus credits are over today's limit for bonus credits and become usable at 00:00 UTC");
+    expect(out).toContain("33,396 more become usable at 00:00 UTC (a daily limit applies to them)");
     expect(script.walletReads).toContainEqual({ premium: true });
   });
 });
