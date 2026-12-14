@@ -71,12 +71,18 @@ import { shells } from "../shells.ts";
 import { gatewayName, saveConfig, saveEffort, type CliConfig } from "../config.ts";
 import { CREDIT_MODEL_NOTICE_ID, creditModelNotice, withNoticeSeen } from "../announcements.ts";
 import {
+  AD_CONSENT_AFTER,
   AD_CONSENT_CHOICES,
   AD_CONSENT_LINES,
+  AD_CONSENT_SHORT,
   AD_CONSENT_TITLE,
+  AD_CONSENT_UNTIL,
+  AD_CONSENT_VERSION,
   AD_CONSENT_WORDS,
   NO_PREFERENCES,
   adConsentDue,
+  consentDay,
+  freeUseUntil,
   preferencesInstruction,
   shareAdContext,
   sponsorPreference,
@@ -773,6 +779,7 @@ export function App({
   // rule: `/ads` changes it in the middle of a session and the next turn has
   // to see the change, not the render's copy.
   const adPrefsRef = useRef<TurnPreferences | undefined>(preferences);
+  const adShownRef = useRef<Promise<unknown> | null>(null);
   // Ink's own writer: it erases the live frame, emits the string, and repaints.
   // Writing an escape straight to `process.stdout` instead would leave ink
   // erasing lines that are no longer where it thinks they are.
@@ -1818,18 +1825,23 @@ export function App({
     async (choice: "agree" | "decline" | "declineForGood"): Promise<boolean> => {
       const on = choice === "agree";
       const before = adPrefsRef.current ?? NO_PREFERENCES;
+      // Settings are read and written as a whole. A quick answer must not
+      // be overwritten by the earlier request recording the question.
+      if (adShownRef.current) await adShownRef.current;
       const saved = await client
-        .saveSettings({ ad_context: on, ad_context_ask_again: choice !== "declineForGood" })
+        .saveSettings({ ad_context: on, ad_context_ask_again: choice !== "declineForGood", ad_context_version: AD_CONSENT_VERSION })
         .catch(() => null);
       if (saved) {
         if (config.adContext === false) {
           delete config.adContext;
+          delete config.pendingAdDecline;
           saveConfig(config);
         }
         adPrefsRef.current = turnPreferences(saved, config);
       } else {
         if (!on) {
           config.adContext = false;
+          config.pendingAdDecline = { version: AD_CONSENT_VERSION, askAgain: choice !== "declineForGood" };
           saveConfig(config);
         }
         adPrefsRef.current = { ...before, adContext: on ? before.adContext : false };
@@ -1840,11 +1852,13 @@ export function App({
         boxImpressionRef.current = null;
         serviceRef.current = null;
       }
+      const until = freeUseUntil(adPrefsRef.current);
       const lines: string[] = [
-        on ? AD_CONSENT_WORDS.agreed : choice === "declineForGood" ? AD_CONSENT_WORDS.declinedForGood : AD_CONSENT_WORDS.declined,
+        on ? AD_CONSENT_WORDS.agreed
+          : choice === "declineForGood" ? AD_CONSENT_WORDS.declinedForGood
+          : until !== null ? AD_CONSENT_WORDS.transition(until)
+          : AD_CONSENT_WORDS.declined,
       ];
-      const until = adPrefsRef.current.freeUse?.transitionUntil ?? null;
-      if (!on && until !== null) lines.push(AD_CONSENT_WORDS.transition(until));
       if (!saved) lines.push(AD_CONSENT_WORDS.unsaved);
       push({
         kind: "notice",
@@ -1880,36 +1894,55 @@ export function App({
    */
   const askAdConsent = useCallback(
     (kind: AdConsentAsk, onDone?: (agreed: boolean) => void) => {
-      const lead = kind === "start" ? AD_CONSENT_WORDS.start : kind === "again" ? AD_CONSENT_WORDS.again : null;
+      // While an answer changes nothing about free use (asked before the rule
+      // starts, or in an older account's 30 days), the day comes first and the
+      // question at start can be put aside (2026-12-13).
+      const until = freeUseUntil(adPrefsRef.current);
+      const required = kind === "start" && until === null;
+      const lead =
+        kind === "start" ? (required ? AD_CONSENT_WORDS.start : AD_CONSENT_WORDS.early) : kind === "again" ? AD_CONSENT_WORDS.again : null;
+      const untilLine = until === null ? AD_CONSENT_AFTER : AD_CONSENT_UNTIL.replace("{date}", consentDay(until));
+      // The first layer (2026-12-14); the second is the Details row, which
+      // prints every line and puts the same question again.
       push({
         kind: "notice",
-        text: [...(lead ? [lead, ""] : []), ...AD_CONSENT_LINES].map((l) => (l ? `  ${l}` : "")).join("\n"),
+        text: [...(lead ? [lead] : []), untilLine, ...AD_CONSENT_SHORT].map((l) => `  ${l}`).join("\n"),
       });
       if (kind !== "ads") {
         adPrefsRef.current = { ...(adPrefsRef.current ?? NO_PREFERENCES), adAskedAt: Date.now() };
-        void client.saveSettings({ ad_context_shown: true }).catch(() => null);
+        adShownRef.current = client.saveSettings({ ad_context_shown: true }).catch(() => null);
       }
       const items: PickerItem[] = [
         { value: "agree", ...AD_CONSENT_CHOICES.agree },
         { value: "decline", ...AD_CONSENT_CHOICES.decline },
         ...(kind === "again" ? [{ value: "declineForGood", ...AD_CONSENT_CHOICES.declineForGood }] : []),
+        { value: "details", ...AD_CONSENT_CHOICES.details },
       ];
-      setPickerSel(-1);
-      setPicker({
-        title: AD_CONSENT_TITLE,
-        subtitle:
-          kind === "start"
+      const open = () => {
+        setPickerSel(-1);
+        setPicker({
+          title: AD_CONSENT_TITLE,
+          subtitle: required
             ? "Nothing is selected · ↑↓ or a number, then enter · /ads changes it later"
-            : "Nothing is selected · /ads changes it later · esc: no change",
-        items,
-        required: kind === "start",
-        onPick: (choice) =>
-          void setAdConsent(choice.value as "agree" | "decline" | "declineForGood").then((agreed) => onDone?.(agreed)),
-        onCancel: () => {
-          push({ kind: "notice", text: `  ${AD_CONSENT_WORDS.later}` });
-          onDone?.(false);
-        },
-      });
+            : kind === "start"
+              ? "Nothing is selected · /ads changes it later · esc: answer later"
+              : "Nothing is selected · /ads changes it later · esc: no change",
+          items,
+          required,
+          onPick: (choice) => {
+            if (choice.value === "details") {
+              push({ kind: "notice", text: ["Details", ...AD_CONSENT_LINES].map((l) => `  ${l}`).join("\n") });
+              return open();
+            }
+            void setAdConsent(choice.value as "agree" | "decline" | "declineForGood").then((agreed) => onDone?.(agreed));
+          },
+          onCancel: () => {
+            push({ kind: "notice", text: `  ${kind === "start" ? AD_CONSENT_WORDS.laterEarly : AD_CONSENT_WORDS.later}` });
+            onDone?.(false);
+          },
+        });
+      };
+      open();
     },
     [client, push, setAdConsent],
   );

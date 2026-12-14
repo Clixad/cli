@@ -158,6 +158,24 @@ describe("whether a turn's typed message goes with the ad request (/ads)", () =>
     expect(stored().adContext).toBeUndefined();
   });
 
+  it("retries the original version and don't-ask-again choice even if the account already says no", async () => {
+    write({ adContext: false, pendingAdDecline: { version: "2026-12-14", askAgain: false } });
+    const { config, prefs } = await load();
+    const previous = settings({ adContext: false });
+    const sent: unknown[] = [];
+    const saveSettings = async (x: unknown) => {
+      sent.push(x);
+      return sent.length === 1 ? null : settings({ adContext: false, adAskAgain: false });
+    };
+    await prefs.syncPreferences({ saveSettings }, config.loadConfig(), previous);
+    expect(stored().pendingAdDecline).toBeDefined();
+    await prefs.syncPreferences({ saveSettings }, config.loadConfig(), previous);
+    const expected = { ad_context: false, ad_context_version: "2026-12-14", ad_context_ask_again: false };
+    expect(sent).toEqual([expected, expected]);
+    expect(stored().adContext).toBeUndefined();
+    expect(stored().pendingAdDecline).toBeUndefined();
+  });
+
   it("keeps a no the account could not be told, and holds it over the account's yes", async () => {
     write({ adContext: false });
     const { config, prefs } = await load();
@@ -173,21 +191,38 @@ describe("when the question about the ad is put", () => {
   const rule = (over: Record<string, unknown> = {}) => ({
     ...settings(),
     adNetwork: true,
-    freeUse: { required: true, allowed: false, transitionUntil: null },
+    freeUse: { required: true, allowed: false, transitionUntil: null, ask: true },
     ...over,
   });
 
   it("asks when the REPL opens only an account the rule applies to that never answered", async () => {
     const { prefs } = await load();
     expect(prefs.adConsentDue(rule(), "open", NOW)).toBe("start");
-    expect(prefs.adConsentDue(rule({ freeUse: { required: true, allowed: true, transitionUntil: NOW + DAY } }), "open", NOW)).toBe("start");
+    expect(prefs.adConsentDue(rule({ freeUse: { required: true, allowed: true, transitionUntil: NOW + DAY, ask: true } }), "open", NOW)).toBe("start");
     // Answered either way: never again when the REPL opens.
     expect(prefs.adConsentDue(rule({ adContext: false }), "open", NOW)).toBeNull();
     expect(prefs.adConsentDue(rule({ adContext: true }), "open", NOW)).toBeNull();
     // Before the rule starts, and from a gateway that does not say: nothing.
-    expect(prefs.adConsentDue(rule({ freeUse: { required: false, allowed: true, transitionUntil: null } }), "open", NOW)).toBeNull();
+    expect(prefs.adConsentDue(rule({ freeUse: { required: false, allowed: true, transitionUntil: null, ask: false } }), "open", NOW)).toBeNull();
     expect(prefs.adConsentDue(rule({ freeUse: null }), "open", NOW)).toBeNull();
     expect(prefs.adConsentDue(undefined, "open", NOW)).toBeNull();
+  });
+
+  it("asks from the day the rule's start is set, at most once a day while an answer changes nothing (2026-12-13)", async () => {
+    const { prefs } = await load();
+    const early = (adAskedAt: number | null, until = NOW + 20 * DAY) =>
+      rule({ adAskedAt, freeUse: { required: false, allowed: true, transitionUntil: until, ask: true } });
+    expect(prefs.adConsentDue(early(null), "open", NOW)).toBe("start");
+    expect(prefs.adConsentDue(early(NOW - 2 * 60 * 60 * 1000), "open", NOW)).toBeNull();
+    expect(prefs.adConsentDue(early(NOW - DAY - 1), "open", NOW)).toBe("start");
+    // Answered early: not asked again when the rule starts.
+    expect(prefs.adConsentDue(rule({ adContext: false, adAskedAt: NOW - 10 * DAY }), "open", NOW)).toBeNull();
+    // Once the day has passed, the rule's own question, every time until answered.
+    expect(prefs.adConsentDue(rule({ adAskedAt: NOW - 60_000 }), "open", NOW)).toBe("start");
+    // A refused turn is the rule's alone.
+    expect(prefs.adConsentDue({ ...early(null), adContext: false }, "refused", NOW)).toBeNull();
+    expect(prefs.freeUseUntil(early(null), NOW)).toBe(NOW + 20 * DAY);
+    expect(prefs.freeUseUntil(early(null, NOW - 1), NOW)).toBeNull();
   });
 
   it("after a no, asks again at a refused turn at most once every 30 days, and never after 'don't ask again'", async () => {
@@ -243,8 +278,16 @@ describe("reading the settings body", () => {
       adNetwork: true,
       adAskedAt: Date.UTC(2027, 0, 1),
       adAskAgain: false,
-      freeUse: { required: true, allowed: true, transitionUntil: Date.UTC(2027, 0, 31) },
+      freeUse: { required: true, allowed: true, transitionUntil: Date.UTC(2027, 0, 31), ask: true },
     });
+    // `ask` as sent, and from a gateway that does not send it, the rule's start.
+    expect(parseAccountSettings({ free_use: { required: false, allowed: true, transition_until: null, ask: true } })?.freeUse).toEqual({
+      required: false,
+      allowed: true,
+      transitionUntil: null,
+      ask: true,
+    });
+    expect(parseAccountSettings({ free_use: { required: false, allowed: true } })?.freeUse?.ask).toBe(false);
     expect(parseAccountSettings({ ad_context: "yes", ad_network: 1, ad_context_asked_at: 5, free_use: { required: "x" } })).toMatchObject({
       adContext: null,
       adNetwork: false,

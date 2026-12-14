@@ -45,7 +45,7 @@ const wallet: WalletInfo = {
 };
 
 const DAY = 24 * 60 * 60 * 1000;
-const RULE = { required: true, allowed: false, transitionUntil: null };
+const RULE = { required: true, allowed: false, transitionUntil: null, ask: true };
 
 const prefs = (over: Partial<TurnPreferences>): TurnPreferences => ({ ...NO_PREFERENCES, adNetwork: true, ...over });
 
@@ -86,8 +86,8 @@ function client(opts: { start?: Partial<AccountSettings>; refusals?: number; uns
           ...state,
           adContext: change.ad_context,
           freeUse: change.ad_context
-            ? { required: true, allowed: true, transitionUntil: null }
-            : { required: true, allowed: transition !== null, transitionUntil: transition },
+            ? { required: true, allowed: true, transitionUntil: null, ask: true }
+            : { required: true, allowed: transition !== null, transitionUntil: transition, ask: true },
         };
       }
       if (typeof change.ad_context_ask_again === "boolean") state = { ...state, adAskAgain: change.ad_context_ask_again };
@@ -230,11 +230,16 @@ describe("the question when the REPL opens", () => {
     const out = screen(term);
     expect(out).toContain(AD_CONSENT_TITLE);
     expect(out).toContain(AD_CONSENT_WORDS.start);
+    // The first layer (2026-12-14): short, and every detail one key away.
     expect(out).toContain("Gravity (IRIS Inc., USA)");
-    expect(out).toContain("licence without end");
-    expect(out).toContain("as a separate controller, not on our behalf");
-    expect(out).toContain("your email address as a SHA-256 hash");
-    expect(out).toContain("If you decline, you have no free daily allowance");
+    expect(out).toContain("a separate controller, gets your IP, hashed IDs");
+    expect(out).toContain("We never send files, command output");
+    expect(out).toContain("If you decline, use credits or your own key.");
+    expect(out).toContain("Change anytime with /ads");
+    expect(out).toContain("3. Details");
+    expect(out).not.toContain("your email address as a SHA-256 hash");
+    // Past the day an answer changes nothing until, there is none to say.
+    expect(out).not.toContain("won't affect free use until");
     expect(out).not.toContain("❯ 1.");
     expect(out).not.toContain("❯ 2.");
     // Shown, recorded, and not answered.
@@ -249,6 +254,27 @@ describe("the question when the REPL opens", () => {
     expect(screen(term)).toContain("This one needs an answer");
   });
 
+  it("shows every detail on its row, answers nothing with it, and puts the same question again (2026-12-14)", async () => {
+    const term = fakeTerminal(60, 140);
+    const { c, saved } = client();
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: RULE }) });
+    await settle(200);
+    stdin.send("3");
+    await settle(150);
+    const out = screen(term);
+    expect(out).toContain("your email address as a SHA-256 hash");
+    expect(out).toContain("it may keep it indefinitely");
+    expect(out).toContain("standard contractual clauses");
+    expect(out).toContain("clixad.io/privacy.html#ads");
+    expect(out).toContain(AD_CONSENT_TITLE);
+    expect(answers(saved)).toEqual([]);
+    // Still nothing selected, still one key each.
+    expect(out).not.toContain("❯ 1.");
+    stdin.send("1");
+    await settle(200);
+    expect(answers(saved)).toEqual([{ ad_context: true, ad_context_ask_again: true, ad_context_version: "2026-12-14" }]);
+  });
+
   it("takes a no by its number, and says what that means", async () => {
     const term = fakeTerminal(40, 120);
     const { c, saved } = client();
@@ -257,7 +283,7 @@ describe("the question when the REPL opens", () => {
     await settle(200);
     stdin.send("2");
     await settle(150);
-    expect(answers(saved)).toEqual([{ ad_context: false, ad_context_ask_again: true }]);
+    expect(answers(saved)).toEqual([{ ad_context: false, ad_context_ask_again: true, ad_context_version: "2026-12-14" }]);
     expect(screen(term)).toContain(AD_CONSENT_WORDS.declined);
     await type(stdin, TYPED);
     expect(contexts).toEqual([undefined]);
@@ -274,7 +300,7 @@ describe("the question when the REPL opens", () => {
     await settle(40);
     stdin.send("\r");
     await settle(150);
-    expect(answers(saved)).toEqual([{ ad_context: true, ad_context_ask_again: true }]);
+    expect(answers(saved)).toEqual([{ ad_context: true, ad_context_ask_again: true, ad_context_version: "2026-12-14" }]);
     expect(screen(term)).toContain(AD_CONSENT_WORDS.agreed);
     await type(stdin, TYPED);
     expect(contexts).toEqual([REDACTED]);
@@ -301,22 +327,59 @@ describe("the question when the REPL opens", () => {
   it("tells an older account that declines until when its free use stays", async () => {
     const term = fakeTerminal(40, 120);
     const until = Date.UTC(2027, 0, 31);
-    const { c } = client({ start: { freeUse: { required: true, allowed: true, transitionUntil: until } } });
+    const { c } = client({ start: { freeUse: { required: true, allowed: true, transitionUntil: until, ask: true } } });
     const { stdin } = mount(term, {
       client: c,
-      preferences: prefs({ freeUse: { required: true, allowed: true, transitionUntil: until } }),
+      preferences: prefs({ freeUse: { required: true, allowed: true, transitionUntil: until, ask: true } }),
     });
     await settle(200);
     stdin.send("2");
     await settle(150);
-    expect(screen(term)).toContain("stays open until 31 January 2027");
+    expect(screen(term)).toContain("stays exactly as it is until 31 January 2027");
+  });
+
+  it("is put before the rule starts with the day first, can be put aside, and sends the version it showed (2026-12-13)", async () => {
+    const term = fakeTerminal(24, 80);
+    const until = Date.now() + 36 * 24 * 60 * 60 * 1000;
+    const early = { required: false, allowed: true, transitionUntil: until, ask: true };
+    const { c, saved } = client({ start: { freeUse: early } });
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: early }) });
+    await settle(200);
+    const day = new Date(until).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    const shown = screen(term);
+    expect(shown).toContain(AD_CONSENT_TITLE);
+    expect(shown).toContain(`A no won't affect free use until ${day}.`);
+    const rows = plain(term.output()).split("\n");
+    const start = rows.findIndex((l) => l.includes("A no won't affect"));
+    const end = rows.findIndex((l) => l.includes("model replies."));
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(end - start + 1).toBeLessThanOrEqual(5);
+    expect(shown).toContain("esc: answer later");
+    expect(shown).not.toContain("Before you start");
+    expect(saved).toEqual([{ ad_context_shown: true }]);
+    // esc puts it aside and answers nothing.
+    stdin.send("\u001b");
+    await settle(150);
+    expect(screen(term)).toContain("Clixad asks again tomorrow");
+    expect(saved).toEqual([{ ad_context_shown: true }]);
+    // /ads answers it, with the version of the words on screen.
+    for (const ch of "/ads") stdin.send(ch);
+    await settle(60);
+    stdin.send("\r");
+    await settle(200);
+    stdin.send("2");
+    await settle(200);
+    expect(saved.at(-1)).toMatchObject({ ad_context: false, ad_context_version: "2026-12-14" });
+    expect(screen(term)).toContain(`stays exactly as it is until ${day}`);
+    expect(screen(term)).not.toContain("Carry on with credits");
   });
 
   it("is not put once answered, before the rule starts, or by a gateway that does not say", async () => {
     for (const p of [
       prefs({ freeUse: RULE, adContext: false }),
       prefs({ freeUse: { ...RULE, allowed: true }, adContext: true }),
-      prefs({ freeUse: { required: false, allowed: true, transitionUntil: null } }),
+      prefs({ freeUse: { required: false, allowed: true, transitionUntil: null, ask: false } }),
       prefs({ freeUse: null }),
     ]) {
       const term = fakeTerminal(40, 120);
@@ -329,6 +392,26 @@ describe("the question when the REPL opens", () => {
     }
   });
 
+  it("saves a quick answer after the request recording the showing has finished", async () => {
+    const term = fakeTerminal(24, 80);
+    const { c, saved } = client();
+    const save = c.saveSettings;
+    let finish!: () => void;
+    const showing = new Promise<void>((resolve) => { finish = resolve; });
+    c.saveSettings = async (change) => {
+      if (change.ad_context_shown) await showing;
+      return save(change);
+    };
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: RULE }) });
+    await settle(180);
+    stdin.send("2");
+    await settle(100);
+    expect(saved).toEqual([]);
+    finish();
+    await settle(160);
+    expect(saved).toMatchObject([{ ad_context_shown: true }, { ad_context: false }]);
+  });
+
   it("keeps a no it could not tell the account on this machine, and says so", async () => {
     const term = fakeTerminal(40, 120);
     const { c } = client({ unsaved: true });
@@ -338,6 +421,7 @@ describe("the question when the REPL opens", () => {
     stdin.send("2");
     await settle(150);
     expect(config.adContext).toBe(false);
+    expect(config.pendingAdDecline).toEqual({ version: "2026-12-14", askAgain: true });
     expect(screen(term)).toContain(AD_CONSENT_WORDS.unsaved);
   });
 });
@@ -365,7 +449,7 @@ describe("after a no, at a turn a yes would have made free", () => {
     expect(out).toContain("Decline, and don't ask again");
     stdin.send("3");
     await settle(150);
-    expect(answers(saved)).toEqual([{ ad_context: false, ad_context_ask_again: false }]);
+    expect(answers(saved)).toEqual([{ ad_context: false, ad_context_ask_again: false, ad_context_version: "2026-12-14" }]);
     expect(screen(term)).toContain(AD_CONSENT_WORDS.declinedForGood);
     expect(turns()).toBe(1);
   });
@@ -391,7 +475,7 @@ describe("after a no, at a turn a yes would have made free", () => {
     expect(screen(term)).not.toContain("Decline, and don't ask again");
     stdin.send("1");
     await settle(400);
-    expect(answers(saved)).toEqual([{ ad_context: true, ad_context_ask_again: true }]);
+    expect(answers(saved)).toEqual([{ ad_context: true, ad_context_ask_again: true, ad_context_version: "2026-12-14" }]);
     expect(screen(term)).toContain("continuing where you left off");
     expect(turns()).toBe(2);
   });
@@ -423,7 +507,7 @@ describe("/ads", () => {
     await type(stdin, TYPED);
     await type(stdin, "/ads off");
     await type(stdin, TYPED);
-    expect(answers(saved)).toEqual([{ ad_context: false, ad_context_ask_again: true }]);
+    expect(answers(saved)).toEqual([{ ad_context: false, ad_context_ask_again: true, ad_context_version: "2026-12-14" }]);
     expect(contexts).toEqual([REDACTED, undefined]);
   });
 
@@ -435,7 +519,7 @@ describe("/ads", () => {
     await settle(150);
     await type(stdin, "/ads on");
     await type(stdin, TYPED);
-    expect(answers(saved)).toEqual([{ ad_context: true, ad_context_ask_again: true }]);
+    expect(answers(saved)).toEqual([{ ad_context: true, ad_context_ask_again: true, ad_context_version: "2026-12-14" }]);
     expect(contexts).toEqual([REDACTED]);
   });
 
@@ -504,11 +588,11 @@ describe("the free figures on screen (2026-12-07)", () => {
     process.env.CLIXAD_SPONSOR = "0";
     try {
       const term = fakeTerminal(40, 120);
-      const { c } = client({ start: { adContext: true, freeUse: { required: true, allowed: true, transitionUntil: null } } });
+      const { c } = client({ start: { adContext: true, freeUse: { required: true, allowed: true, transitionUntil: null, ask: true } } });
       mount(term, {
         client: c,
         wallet: { ...wallet, free_tier: open },
-        preferences: prefs({ adContext: true, freeUse: { required: true, allowed: true, transitionUntil: null } }),
+        preferences: prefs({ adContext: true, freeUse: { required: true, allowed: true, transitionUntil: null, ask: true } }),
       });
       await settle(250);
       const out = screen(term);
@@ -521,7 +605,7 @@ describe("the free figures on screen (2026-12-07)", () => {
   });
 
   it("leave out a figure too small to pay for the next call, and show one that pays", async () => {
-    const yes = { required: true, allowed: true, transitionUntil: null };
+    const yes = { required: true, allowed: true, transitionUntil: null, ask: true };
     const rated = {
       id: MODEL,
       tier: "cheap",
@@ -554,11 +638,11 @@ describe("the free figures on screen (2026-12-07)", () => {
 
   it("are shown where the line is on, with the turn count", async () => {
     const term = fakeTerminal(40, 120);
-    const { c } = client({ start: { adContext: true, freeUse: { required: true, allowed: true, transitionUntil: null } } });
+    const { c } = client({ start: { adContext: true, freeUse: { required: true, allowed: true, transitionUntil: null, ask: true } } });
     mount(term, {
       client: c,
       wallet: { ...wallet, free_tier: open },
-      preferences: prefs({ adContext: true, freeUse: { required: true, allowed: true, transitionUntil: null } }),
+      preferences: prefs({ adContext: true, freeUse: { required: true, allowed: true, transitionUntil: null, ask: true } }),
     });
     await settle(250);
     const out = screen(term);

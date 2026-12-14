@@ -102,14 +102,22 @@ export async function syncPreferences(
   if (Object.keys(localOnly).length) upload.efforts = localOnly;
 
   // A "no" to /ads given on this machine that never reached the account.
-  const unsentNo = config.adContext === false && settings.adContext !== false;
-  if (unsentNo) upload.ad_context = false;
+  const pending = config.pendingAdDecline;
+  const unsentNo = config.adContext === false && (settings.adContext !== false || !!pending);
+  if (unsentNo) {
+    upload.ad_context = false;
+    if (pending) {
+      upload.ad_context_version = pending.version;
+      upload.ad_context_ask_again = pending.askAgain;
+    }
+  }
 
   let answered: AccountSettings | null = null;
   if (Object.keys(upload).length) answered = await client.saveSettings(upload).catch(() => null);
   // Told now, or the account already said no: nothing left to keep locally.
-  if (config.adContext === false && (settings.adContext === false || (unsentNo && answered))) {
+  if (config.adContext === false && (!unsentNo || answered?.adContext === false)) {
     delete config.adContext;
+    delete config.pendingAdDecline;
     saveConfig(config);
   }
   return turnPreferences(answered ?? settings, config);
@@ -149,9 +157,12 @@ export const AD_CONSENT_REASK_MS = 30 * 24 * 60 * 60 * 1000;
 /**
  * When the REPL puts the question by itself, and how:
  *
- *  - `start`: when it opens, to an account the rule applies to that never
- *    answered. Nothing else happens until it is answered: free use waits on
- *    the answer, and a first task would otherwise run on credits or not at all.
+ *  - `start`: when it opens, to an account that never answered, from the day
+ *    the rule's start is set (2026-12-13). While the account keeps free use
+ *    whatever it answers (`freeUseUntil`), it says until when first, esc puts
+ *    it aside, and it comes back at most once a day. After that day nothing
+ *    else happens until it is answered: free use waits on the answer, and a
+ *    first task would otherwise run on credits or not at all.
  *  - `again`: at a refused turn the free allowance would have served
  *    (`PaywallError.adConsentNeeded`), to an account that said no and did not
  *    ask to be left alone, at most once every 30 days, with a third choice
@@ -165,52 +176,100 @@ export function adConsentDue(
   moment: "open" | "refused",
   now = Date.now(),
 ): "start" | "again" | null {
-  if (!prefs?.freeUse?.required) return null;
-  if (moment === "open") return prefs.adContext === null ? "start" : null;
+  const use = prefs?.freeUse;
+  if (moment === "open") {
+    // From the day the rule's start is set (2026-12-13), not only from the day
+    // itself; while an answer changes nothing, at most once a day.
+    if (!prefs || !use || !(use.required || use.ask) || prefs.adContext !== null) return null;
+    if (freeUseUntil(prefs, now) === null) return use.required ? "start" : null;
+    return prefs.adAskedAt !== null && now - prefs.adAskedAt < AD_CONSENT_EARLY_GAP_MS ? null : "start";
+  }
+  if (!prefs || !use?.required) return null;
   if (prefs.adContext === true || !prefs.adAskAgain) return null;
   if (prefs.adAskedAt !== null && now - prefs.adAskedAt < AD_CONSENT_REASK_MS) return null;
   return "again";
 }
 
 // ---- the question: the gateway's copy must be equal ----
-export const AD_CONSENT_TITLE = "Free daily allowance: agree to an ad matched to what you type?";
+export const AD_CONSENT_TITLE = "Keep your high daily free limit with matched ads and sponsored suggestions?";
 
-export const AD_CONSENT_LINES = [
-  "Clixad's free daily allowance is paid for by ads from Gravity (IRIS Inc., USA), an ad network: a box above the input box and, when you need a service such as a database or hosting, a suggestion marked Sponsored after the answer.",
-  "So it comes with that ad: in the terminal with the sponsored line on, and in the web chat. clixad -p, the line switched off and other programs use credits or your own key.",
-  "If you agree, Gravity receives with each ad request (at most one every 30 seconds) the message you type for that turn, including any code or text you paste into it, and with a request for a suggestion (at most one every 10 minutes) the agent's short description of the service you need; with both, a hashed ID for your account and one for the conversation, and, outside the EU, EEA, UK and Switzerland, your email address as a SHA-256 hash.",
-  "Keys, passwords, email addresses, phone, card and account numbers and similar details are taken out of the message first. A name or a health detail written in ordinary words may not be caught, so do not type what Gravity should not have.",
-  "Files, command output, the model's answers and your earlier messages are never sent, though the agent's description of a need can name what it learned from them, such as your framework. The agent never sees which service is suggested.",
-  "Gravity decides for itself what it does with this, as a separate controller, not on our behalf. Its terms give it a licence without end: it may keep what it receives, use it to improve its ad engine and models, and pass it on to advertisers; it deletes it only where the law requires. Your rights under data protection law stay.",
-  "The data goes to the United States, under the European Commission's standard contractual clauses.",
-  "If you decline, you have no free daily allowance and nothing you type goes to Gravity. You keep all your credits and can carry on with credits from offers or packs, or with your own OpenRouter key.",
-  "You can change your answer at any time: /ads in the terminal, or on your account page. Withdrawing ends the free allowance from the next turn; it does not recall what Gravity already has. Details: clixad.io/privacy.html#ads",
+/**
+ * The first layer (2026-12-14, Flo: the whole text put people off): what a
+ * yes buys, what goes to whom and what Gravity may do with it, what never
+ * goes, what a no means and how to change it. `AD_CONSENT_LINES` is the second
+ * layer, one key or one click away, and privacy section 8 has all of it.
+ */
+export const AD_CONSENT_SHORT = [
+  "If you agree, Gravity (IRIS Inc., USA), a separate controller, gets your IP, hashed IDs and the message you type minus detected keys and passwords.",
+  "It may keep data indefinitely, train models and share it with advertisers.",
+  "We never send files, command output, past messages or model replies.",
 ] as const;
 
+/** The second layer: everything the first one sums up, and where the rest is. */
+export const AD_CONSENT_LINES = [
+  "A yes keeps Clixad free for you every day, up to a high daily limit. Ads from Gravity (IRIS Inc., USA), an ad network, pay for it: a box above the input box, in the terminal with the sponsored line on and in the web chat, and, when you need a service such as a database or hosting, a suggestion marked Sponsored after the answer.",
+  "For each ad, Gravity receives the message you type for that turn, pasted code included, with keys, passwords, email addresses and phone, card and account numbers taken out first; for a suggestion, the agent's short description of what you need. With it go your IP address, a hashed ID for your account and one for the conversation, and outside the EU, EEA, UK and Switzerland your email address as a SHA-256 hash. At most one ad request every 30 seconds and one suggestion request every 10 minutes.",
+  "Never sent: your files, command output, the model's answers and your earlier messages, though the agent's description of a need can name what it learned from them, such as your framework. A name or a health detail in plain words may not be caught, so leave out what Gravity should not have.",
+  "Gravity decides for itself what it does with this, as a separate controller: it may keep it indefinitely, use it to improve its ad engine and models, and share it with advertisers, and deletes it only where the law requires. The data goes to the United States under the EU's standard contractual clauses.",
+  "If you decline, nothing you type goes to Gravity and you keep all your credits. Once free daily use needs a yes, it works only with one and only where the ad is shown: after a no, and in clixad -p, with the line switched off or in other programs, you use credits from offers or packs, or your own OpenRouter key.",
+  "You can change your answer at any time with /ads, or on your account page. Withdrawing stops sharing from the next turn. Free daily use ends then or at the end of your transition period, whichever is later. Withdrawing does not recall what Gravity already has. See https://clixad.io/privacy.html#ads",
+] as const;
+
+/**
+ * Put first while the account keeps free use whatever it answers (an account
+ * opened before the rule, until 30 days after it starts); `{date}` is that
+ * day, as `consentDay` says it.
+ */
+export const AD_CONSENT_UNTIL = "A no won't affect free use until {date}. Change anytime with /ads.";
+export const AD_CONSENT_AFTER = "If you decline, use credits or your own key. Change anytime with /ads.";
+
+/** A day as the question says it: 18 January 2027. */
+export function consentDay(ms: number): string {
+  return new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
 export const AD_CONSENT_CHOICES = {
-  agree: { label: "Agree", hint: "free daily allowance, with the ad matched to what you type" },
-  decline: { label: "Decline", hint: "credits or your own key; nothing you type goes to Gravity" },
+  agree: { label: "Agree", hint: "keep free daily use, with the ad matched to what you type" },
+  decline: { label: "Decline", hint: "nothing you type goes to Gravity" },
   declineForGood: { label: "Decline, and don't ask again", hint: "/ads still changes it" },
+  details: { label: "Details", hint: "everything that is sent, to whom and why; answers nothing" },
 } as const;
 // ---- end of the question ----
 
 /** A date as the REPL says it: 6 January 2027. */
-export function dayLabel(ms: number): string {
-  return new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+export const dayLabel = consentDay;
+
+/**
+ * Which version of the question this copy is; sent with an answer, so the
+ * account keeps the words the person read. Equal to the gateway's.
+ */
+export const AD_CONSENT_VERSION = "2026-12-14";
+
+/** How often the REPL puts the question by itself while an answer changes nothing: once a day at most. */
+export const AD_CONSENT_EARLY_GAP_MS = 24 * 60 * 60 * 1000;
+
+/** The day until which an answer changes nothing about free use, while that is ahead; else null. */
+export function freeUseUntil(prefs: TurnPreferences | undefined, now = Date.now()): number | null {
+  const until = prefs?.freeUse?.transitionUntil ?? null;
+  return until !== null && until > now ? until : null;
 }
 
 /** What the REPL says around the question, before it and after each answer. */
 export const AD_CONSENT_WORDS = {
   /** Above the question when the REPL opens, so it is clear why it comes first. */
-  start: "Before you start: one question about the free daily allowance. Nothing is selected; choose with the arrow keys or 1 and 2.",
+  start: "Before you start, choose whether to keep your free daily allowance.",
+  /** Above it when the REPL opens while an answer changes nothing yet (2026-12-13). */
+  early: "Ads fund your free daily allowance. You can answer now or later.",
   /** Above it at a refused turn. */
   again: "This turn would have been free with the daily allowance, which needs your OK to the ad. You said no before; this is asked at most once in 30 days.",
   agreed: "Agreed. Your free daily allowance is open, and the ad above the input box is matched to what you type. /ads changes it.",
   declined: "Declined. Nothing you type goes to Gravity. Carry on with credits (/earn, /buy) or your own key (/key). /ads changes it.",
   declinedForGood: "Declined, and you will not be asked again. /ads changes it at any time.",
   /** After a no, for an older account that keeps free use for a while. */
-  transition: (until: number) => `Your free daily allowance stays open until ${dayLabel(until)} anyway, as we promised 30 days' notice.`,
+  transition: (until: number) => `Declined. Nothing you type goes to Gravity. Your free daily use stays exactly as it is until ${dayLabel(until)}. /ads changes your answer.`,
   later: "Nothing changed. /ads asks again.",
+  /** After esc on the question at start, while an answer changes nothing. */
+  laterEarly: "Nothing changed. Clixad asks again tomorrow, or answer any time with /ads.",
   unsaved: "Your account could not be told, so this holds on this machine only and is sent next time. Try /ads again later.",
   /** The refused-turn chooser's row. */
   row: { label: "free daily allowance", hint: "asks for your OK to the ad matched to what you type" },

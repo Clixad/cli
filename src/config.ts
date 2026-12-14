@@ -89,6 +89,8 @@ export interface CliConfig {
    * it. A yes removes it. Optional for `sponsor`'s reason.
    */
   adContext?: false;
+  /** The question a pending "no" answered. Absent for older installations. */
+  pendingAdDecline?: { version: string; askAgain: boolean };
   /**
    * How many turns this install has run, ever.
    *

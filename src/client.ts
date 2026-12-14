@@ -508,8 +508,17 @@ export interface FreeUse {
   required: boolean;
   /** The free daily allowance is open to this account now. */
   allowed: boolean;
-  /** For an account opened before the rule and without a yes: until when it keeps free use, in ms. */
+  /**
+   * For an account opened before the rule: until when it keeps free use
+   * whatever it answers, in ms. Sent before the rule starts too.
+   */
   transitionUntil: number | null;
+  /**
+   * The question may be put: the rule's start is set, whether or not that day
+   * has come (2026-12-13). A gateway from before says nothing, read as
+   * `required`.
+   */
+  ask: boolean;
 }
 
 /** The settings body, field by field; anything malformed reads as unset. */
@@ -545,9 +554,14 @@ function dateMs(v: unknown): number | null {
 
 function freeUseOf(raw: unknown): FreeUse | null {
   if (!raw || typeof raw !== "object") return null;
-  const f = raw as { required?: unknown; allowed?: unknown; transition_until?: unknown };
+  const f = raw as { required?: unknown; allowed?: unknown; transition_until?: unknown; ask?: unknown };
   if (typeof f.required !== "boolean" || typeof f.allowed !== "boolean") return null;
-  return { required: f.required, allowed: f.allowed, transitionUntil: dateMs(f.transition_until) };
+  return {
+    required: f.required,
+    allowed: f.allowed,
+    transitionUntil: dateMs(f.transition_until),
+    ask: typeof f.ask === "boolean" ? f.ask : f.required,
+  };
 }
 
 export interface StreakInfo {
