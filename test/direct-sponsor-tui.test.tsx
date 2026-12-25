@@ -727,7 +727,20 @@ describe("the network's ad, as a box above the input (2026-12-10)", () => {
     expect(impressions).toEqual([]);
   });
 
-  it("links its headline and its button to the gateway's click address where the terminal understands one", async () => {
+  it("links its headline and its button to the network's own click address where the terminal understands one", async () => {
+    process.env.FORCE_HYPERLINK = "1";
+    const direct = { ...GRAVITY, clickUrl: "https://api.trygravity.ai/track/click?p=enc_click" };
+    const term = fakeTerminal(30, 120);
+    mount(term, { initialTask: "go", sponsorDirect: asking({ supported: true, lines: [], gravity: direct }, []) });
+    await settle(300);
+    const open = `\u001b]8;;${direct.clickUrl}\u0007`;
+    expect(term.output()).toContain(`${open}${GRAVITY.headline}`);
+    expect(term.output()).toContain(`${open} ${GRAVITY.cta} ↗ `);
+    expect(term.output()).not.toContain("127.0.0.1:8787/gravity/c/");
+    expect(clearCount(term)).toBe(0);
+  });
+
+  it("links the gateway's click address when the answer carries no address of the network's own", async () => {
     process.env.FORCE_HYPERLINK = "1";
     const term = fakeTerminal(30, 120);
     mount(term, { initialTask: "go", sponsorDirect: asking({ supported: true, lines: [], gravity: GRAVITY }, []) });
@@ -767,6 +780,7 @@ describe("reading the network's ad", () => {
     cta: "Try it free",
     domain: "northwind.example",
     impression_path: "/gravity/i/api.trygravity.ai/track/imp?p=1",
+    click_url: "https://api.trygravity.ai/track/click?p=2",
     click_path: "/gravity/c/api.trygravity.ai/track/click?p=2",
     short_url: "https://trygravity.ai/c/x",
   };
@@ -779,9 +793,24 @@ describe("reading the network's ad", () => {
       cta: "Try it free",
       domain: "northwind.example",
       impressionPath: ok.impression_path,
+      clickUrl: ok.click_url,
       clickPath: ok.click_path,
       shortUrl: ok.short_url,
     });
+    // The network's click address only on its own hosts, over https, printable as it stands.
+    for (const bad of [
+      "http://api.trygravity.ai/track/click?p=2",
+      "https://evil.test/track/click?p=2",
+      "https://trygravity.ai.evil.test/c",
+      "https://user:pw@api.trygravity.ai/c",
+      "https://api.trygravity.ai:8443/c",
+      "https://api.trygravity.ai/c?p=\u001b]8;;x\u0007",
+      "javascript:alert(1)",
+    ]) {
+      const card = parseGravityCard({ gravity: { ...ok, click_url: bad } });
+      expect(card).not.toHaveProperty("clickUrl");
+      expect(card).toHaveProperty("clickPath", ok.click_path);
+    }
     // An address anywhere but the gateway's proxy is never fetched.
     expect(parseGravityCard({ gravity: { ...ok, impression_path: "https://api.trygravity.ai/track/imp" } })).toBeUndefined();
     expect(parseGravityCard({ gravity: { ...ok, impression_path: undefined } })).toBeUndefined();

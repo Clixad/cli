@@ -76,7 +76,9 @@ export interface GravityCard {
   domain?: string;
   /** Fetched once, when the box is first drawn. */
   impressionPath: string;
-  /** Where a click goes, on the gateway. Absent when the ad has no link. */
+  /** The network's own click address, the box's link, opened by the browser directly. */
+  clickUrl?: string;
+  /** The same click on the gateway, which sends the browser on: for a gateway that sends no `clickUrl`. */
   clickPath?: string;
   /** The network's own short address, printed where a terminal cannot link. */
   shortUrl?: string;
@@ -104,6 +106,22 @@ export interface DirectAnswer {
 /** A path on the gateway the proxy serves, printable ASCII, of sane length. */
 function gatewayTrackPath(raw: unknown): string | undefined {
   return typeof raw === "string" && raw.length <= 4000 && /^\/gravity\/[\x21-\x7e]+$/.test(raw) ? raw : undefined;
+}
+
+/**
+ * The network's own click address, or undefined: https on one of its hosts,
+ * printable ASCII only (it goes into the terminal's link sequence as it
+ * stands), no user or port. Taken as it is, never rewritten.
+ */
+function networkClickUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || raw.length > 4000 || !/^[\x21-\x7e]+$/.test(raw)) return undefined;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return undefined;
+    return /^(?:[a-z0-9-]+\.)*trygravity\.(?:ai|com)$/.test(url.hostname) ? raw : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The longest part of a box accepted, per part. The gateway sends shorter. */
@@ -136,6 +154,7 @@ export function parseGravityCard(body: unknown): GravityCard | undefined {
   const impressionPath = gatewayTrackPath(e.impression_path);
   if (!text || !cta || brand === null || headline === null || domain === null || !impressionPath) return undefined;
   if (domain !== undefined && !/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(domain)) return undefined;
+  const clickUrl = networkClickUrl(e.click_url);
   const clickPath = gatewayTrackPath(e.click_path);
   const shortUrl = typeof e.short_url === "string" && shortLinkText(e.short_url) ? e.short_url : undefined;
   return {
@@ -145,6 +164,7 @@ export function parseGravityCard(body: unknown): GravityCard | undefined {
     cta,
     ...(domain ? { domain } : {}),
     impressionPath,
+    ...(clickUrl ? { clickUrl } : {}),
     ...(clickPath ? { clickPath } : {}),
     ...(shortUrl ? { shortUrl } : {}),
   };

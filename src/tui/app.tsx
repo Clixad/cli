@@ -2161,8 +2161,10 @@ export function App({
       // The network's ad, as the box above the input and alone, or false when
       // it cannot be drawn whole at this width. Painted for the message it was
       // asked for even when that message's turn has already ended: the box
-      // stays after the turn anyway. Its addresses are paths on the gateway;
-      // the link is made absolute against the gateway this session talks to.
+      // stays after the turn anyway. The link is the network's own click
+      // address, which the browser opens directly; from a gateway that sends
+      // none, the click path made absolute against the gateway this session
+      // talks to.
       const paintGravity = (ad: GravityCard): boolean => {
         if (adAsk !== adAskRef.current) return false;
         const linkable = hyperlinksEnabled({ isTTY: stdout.isTTY, env: process.env });
@@ -2171,7 +2173,7 @@ export function App({
         if (!adBoxFits(colsRef.current, rowsRef.current) || !layoutAdBox(ad, colsRef.current, { color, short })) return false;
         let link: string | undefined;
         try {
-          link = ad.clickPath ? new URL(ad.clickPath, config.gatewayUrl).toString() : undefined;
+          link = ad.clickUrl ?? (ad.clickPath ? new URL(ad.clickPath, config.gatewayUrl).toString() : undefined);
         } catch {
           link = undefined;
         }
