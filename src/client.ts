@@ -474,6 +474,14 @@ export function ledgerReasonLabel(reason: string): string {
  * forces to agree with the engine, which is the drift the sponsored line's `needs`
  * placeholders exist to prevent.
  */
+/** New terms that are coming, in the gateway's words. */
+export interface TermsNoticeInfo {
+  version: string;
+  title: string;
+  text: string;
+  url: string;
+}
+
 /** The account's preferences as `/v1/account/settings` answers them. */
 export interface AccountSettings {
   model: string | null;
@@ -1113,6 +1121,12 @@ export class PaywallError extends Error {
      * from an older gateway and whenever a yes would not have helped.
      */
     readonly adConsentNeeded: boolean = false,
+    /**
+     * The free allowance would have served this turn where the ad is shown
+     * (`ad_surface`, 2026-12-06), and this request said it shows none. False
+     * from an older gateway.
+     */
+    readonly adSurfaceNeeded: boolean = false,
   ) {
     super("Out of credits");
     this.name = "PaywallError";
@@ -1301,6 +1315,7 @@ interface PaywallBody {
   rewarded_ad?: unknown;
   free_note?: unknown;
   ad_consent?: unknown;
+  ad_surface?: unknown;
 }
 
 function paywallError(body: PaywallBody): PaywallError {
@@ -1316,6 +1331,7 @@ function paywallError(body: PaywallBody): PaywallError {
     ownSurveyOffer(body.rewarded_ad),
     typeof body.free_note === "string" && body.free_note ? safeDetail(body.free_note) : null,
     typeof body.ad_consent === "object" && body.ad_consent !== null && (body.ad_consent as { needed?: unknown }).needed === true,
+    typeof body.ad_surface === "object" && body.ad_surface !== null && (body.ad_surface as { needed?: unknown }).needed === true,
   );
 }
 
@@ -1779,6 +1795,33 @@ export class GatewayClient {
       return parseAccountSettings(await res.json());
     } catch {
       return null;
+    }
+  }
+
+  /** Coming terms this account has not been told about yet. Null when there are none, or the gateway is older or away. */
+  async termsNotice(): Promise<TermsNoticeInfo | null> {
+    try {
+      const res = await gatewayFetch(`${this.config.gatewayUrl}/v1/account/terms-notice`, { headers: this.headers() });
+      const n = res.ok ? ((await res.json()) as { notice?: Record<string, unknown> | null }).notice : null;
+      if (!n || n.shown === true) return null;
+      const { version, title, text, url } = n;
+      if (typeof version !== "string" || typeof title !== "string" || typeof text !== "string" || typeof url !== "string") return null;
+      return { version, title, text, url };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Say the notice was on the screen. Best-effort: one that is lost is shown again next time. */
+  async termsNoticeShown(version: string): Promise<void> {
+    try {
+      await gatewayFetch(`${this.config.gatewayUrl}/v1/account/terms-notice`, {
+        method: "POST",
+        headers: { ...this.headers(), "Content-Type": "application/json" },
+        body: JSON.stringify({ version }),
+      });
+    } catch {
+      // Shown again at the next start.
     }
   }
 

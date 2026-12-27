@@ -83,6 +83,26 @@ export function adBoxFits(cols: number, rows: number): boolean {
   return cols >= BOX_MIN_COLS && rows >= BOX_MIN_ROWS;
 }
 
+/**
+ * What the REPL says when free use is closed only because the window is too
+ * small for the box (2026-12-25): the size it is, the size it needs, and what
+ * to do. `refused` is the turn that was just refused; without it, the line
+ * said as the REPL opens.
+ */
+export function tooSmallForAd(cols: number, rows: number, refused: boolean): string {
+  const lines = [
+    "Free use comes with the ad above the input box, and this window is too small for it.",
+    `It is ${cols} × ${rows} (columns × rows); the ad needs at least ${BOX_MIN_COLS} × ${BOX_MIN_ROWS}.`,
+    refused
+      ? "Make the window larger or zoom out, then press enter to send your request again. It is kept."
+      : "Make the window larger or zoom out, and your turns are free again.",
+  ];
+  return lines.join("\n");
+}
+
+/** Said when the window has grown enough for the box while a refused request waits. */
+export const ROOM_FOR_AD_NOW = "There is room for the ad now. Press enter to send your request again.";
+
 /** What a piece of a row is, which is all the renderer needs to colour it. */
 export type BoxRole =
   | "pad"

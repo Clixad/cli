@@ -84,3 +84,19 @@ describe("the announcement of the free-usage change", () => {
     });
   });
 });
+
+describe("coming terms", () => {
+  const notice = { version: "2027-01-28", title: "New terms from 28 January 2027", text: "What changes: one thing.", url: "https://clixad.io/terms-2027-01-28.html" };
+
+  it("are said when the REPL opens, and the gateway hears that they were", async () => {
+    const told: string[] = [];
+    const client = { ...api, termsNoticeShown: async (v: string) => void told.push(v) } as unknown as GatewayClient;
+    const view = render(<App client={client} config={config()} wallet={wallet} streak={null} termsNotice={notice} />);
+    await tick();
+    const frame = strip(view.lastFrame() ?? "").replace(/\s+/g, " ");
+    view.unmount();
+    expect(frame).toContain("New terms from 28 January 2027. What changes: one thing.");
+    expect(frame).toContain(notice.url);
+    expect(told).toEqual(["2027-01-28"]);
+  });
+});

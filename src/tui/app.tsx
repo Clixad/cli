@@ -47,6 +47,7 @@ import {
   type PremiumAccess,
   type Spendable,
   type StreakInfo,
+  type TermsNoticeInfo,
   type WalletInfo,
 } from "../client.ts";
 import {
@@ -193,7 +194,9 @@ import {
   adBox as layoutAdBox,
   adBoxFits,
   BOX_MIN_FREE_ROWS,
+  ROOM_FOR_AD_NOW,
   serviceFits,
+  tooSmallForAd,
   type AdBoxLayout,
 } from "../sponsor/box.ts";
 import { hyperlinksEnabled, osc8 } from "../sponsor/hyperlink.ts";
@@ -592,6 +595,8 @@ export interface AppProps {
    * user is about to notice on their own.
    */
   notices?: string[] | undefined;
+  /** Coming terms this account has not been told about, drawn once and reported. */
+  termsNotice?: TermsNoticeInfo | undefined;
   wallet?: WalletInfo | undefined;
   /**
    * Today's login streak, already claimed by `main.ts` before the wallet was
@@ -766,6 +771,7 @@ export function App({
   newAccount,
   initialTask,
   notices,
+  termsNotice,
   sponsorDirect,
   sponsorImpression,
   initHint,
@@ -896,6 +902,8 @@ export function App({
     [],
   );
   const [busy, setBusy] = useState(false);
+  /** Whether a turn has started in this REPL: the box's example goes for good then, a refused first message included. */
+  const [sentOnce, setSentOnce] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
   /**
    * The balance, or undefined while it has not been read.
@@ -1213,6 +1221,14 @@ export function App({
   const pendingFreeRef = useRef<FreeAlternative[]>([]);
   /** The refused turn would have been free with the yes to the ad (`PaywallError.adConsentNeeded`). */
   const pendingAdConsentRef = useRef(false);
+  /**
+   * The refused turn would have been free with the ad, and the only reason
+   * none is shown is a window too small for it (2026-12-25): enter then sends
+   * it again once the window is large enough, instead of opening the chooser.
+   */
+  const pendingSizeRef = useRef(false);
+  /** Opens the paywall chooser; set once it is defined further down. */
+  const paywallChoiceRef = useRef<() => void>(() => undefined);
   /** What an offer paid according to the last refusal — the wall row's figure. */
   const pendingGrantRef = useRef(0);
   /** The balance the refusal reported, so the chooser can say "not enough" rather than "out". */
@@ -1687,6 +1703,11 @@ export function App({
     const announce = creditModelNotice(config, streak, Boolean(newAccount));
     if (announce.text) push({ kind: "notice", tone: "good", text: `  ${announce.text}` });
     if (announce.markSeen) saveConfig(withNoticeSeen(config, CREDIT_MODEL_NOTICE_ID));
+    // Coming terms, once per account: the thirty days they wait start here.
+    if (termsNotice) {
+      push({ kind: "notice", tone: "warn", text: `  ${termsNotice.title}. ${termsNotice.text}\n  ${termsNotice.url}` });
+      void client.termsNoticeShown(termsNotice.version);
+    }
     // The streak, the free turns and the /init tip are in the banner now
     // (`startRef`). What is left here is what somebody has to act on: an empty
     // balance, and where the free turns are on another model.
@@ -1853,11 +1874,16 @@ export function App({
         serviceRef.current = null;
       }
       const until = freeUseUntil(adPrefsRef.current);
+      // "Not free" and the ways on only where the no really closes free use:
+      // an older account in its 30 days keeps it until the day said, and an
+      // account the rule does not apply to yet loses nothing (2026-12-25).
+      const closed = adPrefsRef.current?.freeUse?.required === true && adPrefsRef.current.freeUse.allowed === false;
       const lines: string[] = [
         on ? AD_CONSENT_WORDS.agreed
           : choice === "declineForGood" ? AD_CONSENT_WORDS.declinedForGood
           : until !== null ? AD_CONSENT_WORDS.transition(until)
-          : AD_CONSENT_WORDS.declined,
+          : closed ? AD_CONSENT_WORDS.declined
+          : AD_CONSENT_WORDS.declinedOpen,
       ];
       if (!saved) lines.push(AD_CONSENT_WORDS.unsaved);
       push({
@@ -1954,8 +1980,20 @@ export function App({
   const heldBehindQuestionRef = useRef<Array<() => void>>([]);
   useEffect(() => {
     if (!startQuestionRef.current) return;
-    askAdConsent("start", () => {
+    askAdConsent("start", (agreed) => {
       startQuestionRef.current = false;
+      // A yes with nothing typed yet: say what to do now (2026-12-25). A task
+      // from the command line runs instead, and needs no such line.
+      if (agreed && !initialTask) push({ kind: "notice", text: `  ${AD_CONSENT_WORDS.next}` });
+      // And when the window is too small for the ad the yes was for, say so
+      // now, in numbers, rather than at the first refused turn.
+      if (agreed && sizeKeepsAdOff()) {
+        push({
+          kind: "notice",
+          tone: "warn",
+          text: tooSmallForAd(colsRef.current, rowsRef.current, false).split("\n").map((l) => `  ${l}`).join("\n"),
+        });
+      }
       const held = heldBehindQuestionRef.current;
       heldBehindQuestionRef.current = [];
       for (const go of held) go();
@@ -1963,6 +2001,12 @@ export function App({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the REPL opens
   }, []);
 
+  // Whether the only thing keeping the ad off this screen is the window's
+  // size: the line is on and could be drawn in a larger one.
+  const sizeKeepsAdOff = () =>
+    sponsorEnabled({ isTTY: stdout.isTTY, env: process.env, configEnabled: sponsorPreference(config, preferences) }) &&
+    directSupportedRef.current &&
+    !adBoxFits(colsRef.current, rowsRef.current);
   // Whether this REPL shows the ad while the model works, which the gateway's
   // free allowance comes with: the sponsored line on, and room for it. Read
   // afresh for every request (`client.setAdSurface`), so a resize below the
@@ -1995,7 +2039,9 @@ export function App({
     // can show the ad: every free turn would be refused, so say why first.
     const use = preferences?.freeUse;
     if (use?.required && use.transitionUntil === null && !adSurfaceRef.current()) {
-      push({ kind: "notice", tone: "warn", text: `  ${AD_CONSENT_WORDS.noSurface}` });
+      // Said in numbers when the window's size is the only reason (2026-12-25).
+      const text = sizeKeepsAdOff() ? tooSmallForAd(colsRef.current, rowsRef.current, false) : AD_CONSENT_WORDS.noSurface;
+      push({ kind: "notice", tone: "warn", text: text.split("\n").map((l) => `  ${l}`).join("\n") });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the REPL opens
   }, [client]);
@@ -2659,6 +2705,7 @@ export function App({
       // stale one would let enter switch to a model that has nothing left.
       pendingFreeRef.current = [];
       pendingPremiumRef.current = null;
+      pendingSizeRef.current = false;
       turnKeptRef.current = false;
       // Deliberately shadowing the render's `model` for the length of this
       // function: see `modelRef`. Every line below wants the model this turn is
@@ -2668,6 +2715,7 @@ export function App({
       const ac = new AbortController();
       abortRef.current = ac;
       setBusy(true);
+      setSentOnce(true);
       setStartedAt(Date.now());
       streamRef.current = freshStream();
       turnCharsRef.current = 0;
@@ -3046,9 +3094,23 @@ export function App({
           // The limit valve: which local model servers answer, asked now so
           // the chooser has them by the time enter is pressed.
           pendingLocalRef.current = [];
-          void localProbe().then((found) => {
-            pendingLocalRef.current = found;
-          });
+          const probed = localProbe()
+            .then((found) => {
+              pendingLocalRef.current = found;
+            })
+            .catch(() => undefined);
+          // Free use closed only because the window is too small for the ad
+          // (2026-12-25): the size it is and the size it needs, not "out of
+          // credits", and enter sends the request again once it fits.
+          if (err.adSurfaceNeeded && err.freeModels.length === 0 && sizeKeepsAdOff()) {
+            pendingSizeRef.current = true;
+            push({
+              kind: "notice",
+              tone: "warn",
+              text: tooSmallForAd(colsRef.current, rowsRef.current, true).split("\n").map((l) => `  ${l}`).join("\n"),
+            });
+            return;
+          }
           pendingGrantRef.current = err.grantPerAd;
           pendingBalanceRef.current = err.balance;
           // Two notices, because there are two different situations and one
@@ -3074,16 +3136,27 @@ export function App({
           // the chooser, whose first row is the question.
           if (err.adConsentNeeded) {
             const also = free ? `, ${free.id} (still free today)` : "";
+            // After a no, every way on, said plainly (2026-12-25). Never in an
+            // older account's 30 days, whose free use a no does not end.
+            const declined = adPrefsRef.current?.adContext === false && freeUseUntil(adPrefsRef.current) === null;
             push({
               kind: "notice",
               tone: "warn",
-              text:
-                `  ${shortfallHeadline({ ...err, freeNote: null }, model)}\n` +
-                "  This turn would be free with your OK to the ad matched to what you type.\n" +
-                own +
-                ad +
-                `  Press enter to choose: that OK${also}, the ad wall, your own key or a local model. Your request is kept.\n` +
-                `  /buy is there too${packsFromClause(err.cheapestPackUsd)}.`,
+              text: declined
+                ? AD_CONSENT_WORDS.refusedDeclined(err.estimatedCost, err.balance)
+                    .split("\n")
+                    .map((l) => `  ${l}`)
+                    .join("\n") +
+                  "\n" +
+                  own +
+                  ad +
+                  "  Press enter to choose one. Your request is kept."
+                : `  ${shortfallHeadline({ ...err, freeNote: null }, model)}\n` +
+                  "  This turn would be free with your OK to the ad matched to what you type.\n" +
+                  own +
+                  ad +
+                  `  Press enter to choose: that OK${also}, the ad wall, your own key or a local model. Your request is kept.\n` +
+                  `  /buy is there too${packsFromClause(err.cheapestPackUsd)}.`,
             });
             // After a no, the question itself at most once every 30 days, and
             // only here, where the free allowance would have served the turn.
@@ -3100,8 +3173,11 @@ export function App({
               ? `  ${headline}` +
                 own +
                 ad +
-                `  Press enter — ${free.id} is still free today ` +
-                `(~${free.turnsLeft} turn${free.turnsLeft === 1 ? "" : "s"} left), or take an offer instead.\n` +
+                // One step to the free model (2026-12-25): the chooser opens at
+                // once with it selected, so enter switches and runs the request.
+                `  Press enter to switch to ${free.id}, free today ` +
+                `(~${free.turnsLeft} turn${free.turnsLeft === 1 ? "" : "s"} left), and run your request there.\n` +
+                `  The other ways are below it: your own key, a local model or the ad wall.\n` +
                 `  Your request is kept either way, so you will not have to type it again.\n` +
                 `  Offers you are screened out of pay nothing; that is normal, just start another.\n` +
                 `  /buy is there too${packsFromClause(err.cheapestPackUsd)}, if you would rather pay than do an offer.`
@@ -3128,6 +3204,15 @@ export function App({
           // The way on that needs no credits at all, said every time: nobody
           // is stopped without one.
           push({ kind: "notice", text: `  ${valveLine(ownKeyOf(config) !== undefined)}` });
+          // With a free model on offer, its chooser opens at once, once the
+          // local servers have answered (or after a moment), unless something
+          // else took the screen or the request in between.
+          if (free) {
+            const waiting = pendingTaskRef.current;
+            void Promise.race([probed, new Promise((r) => setTimeout(r, 400))]).then(() => {
+              if (pendingTaskRef.current === waiting && waiting && !modalOpenRef.current) paywallChoiceRef.current();
+            });
+          }
         } else if (err instanceof AuthError) {
           push({ kind: "notice", tone: "error", text: NOT_SIGNED_IN });
         } else if (err instanceof MaintenanceError) {
@@ -3496,6 +3581,23 @@ export function App({
    * again on the very next message, which is the loop this exists to break.
    */
   const runPaywallChoice = useCallback(() => {
+    // Refused only because the window was too small for the ad: once it is
+    // large enough, enter sends the request again; until then it says so and
+    // offers the other ways.
+    if (pendingSizeRef.current) {
+      if (adBoxFits(colsRef.current, rowsRef.current)) {
+        const pending = pendingTaskRef.current;
+        pendingTaskRef.current = null;
+        pendingSizeRef.current = false;
+        if (pending) void runTurn(pending.task, pending.images, pending.typed);
+        return;
+      }
+      push({
+        kind: "notice",
+        tone: "warn",
+        text: tooSmallForAd(colsRef.current, rowsRef.current, true).split("\n").map((l) => `  ${l}`).join("\n"),
+      });
+    }
     const free = pendingFreeRef.current.filter((m) => m.id !== EARN_ROW);
     // The limit valve (2026-11-21): the user's own OpenRouter key on the same
     // model, and the local models that answered, each one row and one enter
@@ -3540,7 +3642,15 @@ export function App({
     ];
     setPickerSel(0);
     setPicker({
-      title: (pendingBalanceRef.current ?? 0) > 0 ? "Not enough credits" : "Out of credits",
+      // Named for what stands in the way: the window, the answer to the ad
+      // question, or the credits (2026-12-25).
+      title: pendingSizeRef.current
+        ? "Too small for the ad"
+        : pendingAdConsentRef.current
+          ? "Free use needs your OK to the ad"
+          : (pendingBalanceRef.current ?? 0) > 0
+            ? "Not enough credits"
+            : "Out of credits",
       subtitle: free.length
         ? "Pick a free model to carry on with, your own key or a local model, or earn credits at the wall."
         : "Carry on with your own key or a local model, or earn credits at the wall.",
@@ -3582,6 +3692,14 @@ export function App({
       },
     });
   }, [askAdConsent, config, model, push, resumeAfterConsent, runAdWall, runTurn, setDirect, switchModel]);
+  paywallChoiceRef.current = runPaywallChoice;
+
+  // The window grew large enough for the ad while a request refused for its
+  // size waits: say so once, and enter sends it.
+  const roomForAd = adBoxFits(cols, rows);
+  useEffect(() => {
+    if (roomForAd && pendingSizeRef.current && pendingTaskRef.current) push({ kind: "notice", tone: "good", text: `  ${ROOM_FOR_AD_NOW}` });
+  }, [roomForAd, push]);
 
   /**
    * `/buy` — the pack picker, and the only purchase surface the CLI has.
@@ -5273,6 +5391,10 @@ export function App({
   // before a slot is reported, since a line hidden by a dialog for the whole
   // turn was never seen.
   const modalOpen = Boolean(picker || ask || plan || buy);
+  // In an empty box before the first message of a conversation, an example of
+  // what to type (2026-12-25), cut to the row so it never wraps.
+  const firstHint =
+    !sentOnce && messages.length === 0 && ed.isEmpty(editor) && !busy && !modalOpen ? fitRow(FIRST_PROMPT_HINT, Math.max(0, cols - 3)) : "";
   modalOpenRef.current = modalOpen;
   // The network's ad as a box, laid out at this width, or nothing: the
   // sponsored line off since it arrived, a terminal too narrow or too short
@@ -6147,11 +6269,13 @@ export function App({
           <Box borderStyle="single" borderColor={SLATE} borderLeft={false} borderRight={false}>
             <Text color={MANGO_BRIGHT}>❯ </Text>
             <Text>{renderInput(editor, inputFrom, inputRows)}</Text>
+            {firstHint ? <Text dimColor>{firstHint}</Text> : null}
           </Box>
         ) : (
           <Box>
             <Text color={MANGO_BRIGHT}>❯ </Text>
             <Text>{renderInput(editor, inputFrom, inputRows)}</Text>
+            {firstHint ? <Text dimColor>{firstHint}</Text> : null}
           </Box>
         )}
 
@@ -6275,6 +6399,9 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * viewport — see the layout comment. `from` is chosen so the caret is always
  * inside it, so scrolling is invisible until the buffer is genuinely too tall.
  */
+/** What an empty box says before the first message of a conversation. */
+export const FIRST_PROMPT_HINT = ' Try "explain what this project does"';
+
 function renderInput(state: ed.EditorState, from: number, rows: number): React.ReactNode {
   return state.lines.slice(from, from + rows).map((line, i) => {
     const row = from + i;

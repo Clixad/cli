@@ -263,7 +263,26 @@ export const AD_CONSENT_WORDS = {
   /** Above it at a refused turn. */
   again: "This turn would have been free with the daily allowance, which needs your OK to the ad. You said no before; this is asked at most once in 30 days.",
   agreed: "Agreed. Your free daily allowance is open, and the ad above the input box is matched to what you type. /ads changes it.",
-  declined: "Declined. Nothing you type goes to Gravity. Carry on with credits (/earn, /buy) or your own key (/key). /ads changes it.",
+  /**
+   * After a yes as the REPL opens, with nothing typed yet: what to do next.
+   * Many who agreed never sent a first message (2026-12-25).
+   */
+  next: 'Now type what you want done and press enter, for example "explain what this project does". /help lists the commands.',
+  /**
+   * After a no that closes free use for this account: every way on that is
+   * still open, one per line. Never for an account whose free use the no does
+   * not change (`declinedOpen`, `transition`).
+   */
+  declined: [
+    "Declined. Nothing you type goes to Gravity, and turns are not free for this account. You can still:",
+    "  /earn   earn credits with offer-wall surveys",
+    "  /buy    buy credits",
+    "  /key    use your own OpenRouter key, no Clixad credits",
+    "  /local  use a model running on your own machine",
+    "  /ads    change your answer at any time",
+  ].join("\n"),
+  /** After a no where free use stays open anyway (the rule does not apply to this account yet). */
+  declinedOpen: "Declined. Nothing you type goes to Gravity. /ads changes your answer at any time.",
   declinedForGood: "Declined, and you will not be asked again. /ads changes it at any time.",
   /** After a no, for an older account that keeps free use for a while. */
   transition: (until: number) => `Declined. Nothing you type goes to Gravity. Your free daily use stays exactly as it is until ${dayLabel(until)}. /ads changes your answer.`,
@@ -279,6 +298,14 @@ export const AD_CONSENT_WORDS = {
    */
   noSurface:
     "Free use comes with the ad above the input box, and it is off here (CLIXAD_SPONSOR=0, \"sponsor\": false, your account's setting, or a terminal too small for the box). Turns use credits or your own key.",
+  /** At a refused turn after a no: what it would cost, why it is not free, and every way on. */
+  refusedDeclined: (needs: number, balance: number) =>
+    [
+      `Without the free allowance this turn costs about ${Math.max(0, Math.round(needs)).toLocaleString("en-US")} credits, ` +
+        (balance > 0 ? `and you have ${Math.round(balance).toLocaleString("en-US")}.` : "and you have none."),
+      "Free use comes with your OK to the ad, which this account declined.",
+      "Ways on: change your answer with /ads, earn credits (/earn), buy credits (/buy), your own key (/key) or a local model (/local).",
+    ].join("\n"),
 } as const;
 
 /** The sentence a turn's system prompt carries for the account's preferences, or "". */

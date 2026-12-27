@@ -17,12 +17,14 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "ink";
-import { fakeStdin, fakeTerminal, plain, restoreProcessStdout, settle, type FakeTerminal } from "./helpers/terminal.tsx";
+import { fakeStdin, fakeTerminal, plain, restoreProcessStdout, screenOf, settle, type FakeTerminal } from "./helpers/terminal.tsx";
 
 vi.mock("../src/browser.ts", () => ({ openBrowser: () => undefined }));
 import { App } from "../src/tui/app.tsx";
 import type { CliConfig } from "../src/config.ts";
 import { PaywallError, type AccountSettings, type ChatTurn, type GatewayClient, type WalletInfo } from "../src/client.ts";
+import { BOX_MIN_COLS, BOX_MIN_ROWS, ROOM_FOR_AD_NOW, tooSmallForAd } from "../src/sponsor/box.ts";
+import { FIRST_PROMPT_HINT } from "../src/tui/app.tsx";
 import type { AdFormat } from "../src/sponsor/formats.ts";
 import type { DirectAnswer } from "../src/sponsor/direct.ts";
 import { AD_CONSENT_TITLE, AD_CONSENT_WORDS, NO_PREFERENCES, type TurnPreferences } from "../src/preferences.ts";
@@ -54,7 +56,7 @@ const prefs = (over: Partial<TurnPreferences>): TurnPreferences => ({ ...NO_PREF
  * yes would have ended), recording what was saved to the account and
  * answering with the settings as they stand after it.
  */
-function client(opts: { start?: Partial<AccountSettings>; refusals?: number; unsaved?: boolean } = {}) {
+function client(opts: { start?: Partial<AccountSettings>; refusals?: number; unsaved?: boolean; refusal?: "consent" | "surface" } = {}) {
   const saved: Array<Record<string, unknown>> = [];
   let state: AccountSettings = {
     model: null,
@@ -87,7 +89,10 @@ function client(opts: { start?: Partial<AccountSettings>; refusals?: number; uns
           adContext: change.ad_context,
           freeUse: change.ad_context
             ? { required: true, allowed: true, transitionUntil: null, ask: true }
-            : { required: true, allowed: transition !== null, transitionUntil: transition, ask: true },
+            : // Where the rule does not apply yet, a no changes nothing.
+              state.freeUse?.required === false
+              ? state.freeUse
+              : { required: true, allowed: transition !== null, transitionUntil: transition, ask: true },
         };
       }
       if (typeof change.ad_context_ask_again === "boolean") state = { ...state, adAskAgain: change.ad_context_ask_again };
@@ -99,7 +104,9 @@ function client(opts: { start?: Partial<AccountSettings>; refusals?: number; uns
       turns += 1;
       if (refusals > 0) {
         refusals -= 1;
-        throw new PaywallError(0, 900, 1800, [], null, null, null, "old CLIs' sentence", true);
+        throw opts.refusal === "surface"
+          ? new PaywallError(0, 97, 1800, [], null, null, null, "old CLIs' sentence", false, true)
+          : new PaywallError(0, 900, 1800, [], null, null, null, "old CLIs' sentence", true);
       }
       return { message: { role: "assistant", content: "Done." }, finishReason: "stop", creditsCharged: 3, balance: 4985 };
     },
@@ -284,7 +291,12 @@ describe("the question when the REPL opens", () => {
     stdin.send("2");
     await settle(150);
     expect(answers(saved)).toEqual([{ ad_context: false, ad_context_ask_again: true, ad_context_version: "2026-12-14" }]);
-    expect(screen(term)).toContain(AD_CONSENT_WORDS.declined);
+    // Every way on that is still open, one line each (2026-12-25).
+    const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+    for (const line of AD_CONSENT_WORDS.declined.split("\n")) expect(flat(screen(term))).toContain(flat(line));
+    expect(flat(screen(term))).toContain("/local use a model running on your own machine");
+    // A no gets no line about what to type; that follows a yes.
+    expect(screen(term)).not.toContain(AD_CONSENT_WORDS.next);
     await type(stdin, TYPED);
     expect(contexts).toEqual([undefined]);
   });
@@ -437,11 +449,14 @@ describe("after a no, at a turn a yes would have made free", () => {
     await settle(150);
     await type(stdin, "build the thing");
     const out = screen(term);
-    expect(out).toContain("This turn would be free with your OK to the ad matched to what you type.");
+    // After a no, what the turn costs, why it is not free and every way on
+    // (2026-12-25), instead of "Out of credits".
+    for (const line of AD_CONSENT_WORDS.refusedDeclined(900, 0).split("\n")) expect(out.replace(/\s+/g, " ")).toContain(line);
+    expect(out).not.toContain("Out of credits");
     // One thing for enter to do, said once (2026-12-07): it used to be told
     // twice, as two different things, in a block of nine lines.
     expect(out.match(/Press enter/g)).toHaveLength(1);
-    expect(out).toContain("Press enter to choose: that OK, the ad wall, your own key or a local model.");
+    expect(out).toContain("Press enter to choose one. Your request is kept.");
     expect(out).not.toContain("I'll continue automatically");
     // The gateway's sentence for older CLIs is not repeated here.
     expect(out).not.toContain("old CLIs' sentence");
@@ -650,5 +665,126 @@ describe("the free figures on screen (2026-12-07)", () => {
     expect(out).toContain("~102 free turns today");
     expect(out).not.toContain(AD_CONSENT_WORDS.noSurface);
     expect(status(term)).toContain("free 60,000");
+  });
+});
+
+describe("the first steps (2026-12-25)", () => {
+  const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+
+  it("says what to type after a yes, and the empty box shows an example until the first message", async () => {
+    const term = fakeTerminal(40, 120);
+    const { c } = client();
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: RULE }) });
+    await settle(200);
+    stdin.send("1");
+    await settle(250);
+    expect(screen(term)).toContain(flat(AD_CONSENT_WORDS.next));
+    expect(screenOf(term).rows.join("\n")).toContain(FIRST_PROMPT_HINT.trim());
+    await type(stdin, "explain this");
+    await settle(150);
+    expect(screen(term)).toContain("Done.");
+    // Once the conversation has a message, the box is empty and says nothing.
+    expect(screenOf(term).rows.join("\n")).not.toContain(FIRST_PROMPT_HINT.trim());
+  });
+
+  it("says the window's size and the size the ad needs instead of out of credits, and sends again once it fits", async () => {
+    const small = BOX_MIN_ROWS - 4;
+    const term = fakeTerminal(small, 100);
+    const { c, turns } = client({ start: { adContext: true }, refusals: 1, refusal: "surface" });
+    const agreed = { required: true, allowed: true, transitionUntil: null, ask: true };
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: agreed, adContext: true }) });
+    await settle(200);
+    // As the REPL opens: the same in numbers, before anything is typed.
+    for (const line of tooSmallForAd(100, small, false).split("\n")) expect(screen(term)).toContain(flat(line));
+    await type(stdin, "fix the test");
+    const out = screen(term);
+    for (const line of tooSmallForAd(100, small, true).split("\n")) expect(out).toContain(flat(line));
+    // A refused first message is not in the conversation, and the example does not come back.
+    expect(screenOf(term).rows.join("\n")).not.toContain(FIRST_PROMPT_HINT.trim());
+    expect(out).toContain(`the ad needs at least ${BOX_MIN_COLS} × ${BOX_MIN_ROWS}`);
+    expect(out).not.toContain("Out of credits");
+    expect(turns()).toBe(1);
+    // Larger: said once, and enter sends the kept request again.
+    term.resize(BOX_MIN_ROWS + 2, 100);
+    await settle(400);
+    expect(screen(term)).toContain(ROOM_FOR_AD_NOW);
+    stdin.send("\r");
+    await settle(400);
+    expect(turns()).toBe(2);
+    expect(screen(term)).toContain("Done.");
+  });
+
+  it("says the window is too small right after a yes in it", async () => {
+    const small = BOX_MIN_ROWS - 4;
+    const term = fakeTerminal(small, 100);
+    const { c } = client();
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: RULE }) });
+    await settle(200);
+    stdin.send("1");
+    await settle(250);
+    expect(screen(term)).toContain(flat(AD_CONSENT_WORDS.next));
+    for (const line of tooSmallForAd(100, small, false).split("\n")) expect(screen(term)).toContain(flat(line));
+  });
+
+  it("says it again on enter while the window is still too small, and offers the other ways", async () => {
+    const small = BOX_MIN_ROWS - 4;
+    const term = fakeTerminal(small, 100);
+    const { c, turns } = client({ start: { adContext: true }, refusals: 1, refusal: "surface" });
+    const agreed = { required: true, allowed: true, transitionUntil: null, ask: true };
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: agreed, adContext: true }), localProbe: async () => [] });
+    await settle(200);
+    await type(stdin, "fix the test");
+    stdin.send("\r");
+    await settle(300);
+    expect(turns()).toBe(1);
+    expect(screen(term)).toContain("earn credits instead");
+    expect(screen(term)).toContain("Too small for the ad");
+    expect(screen(term)).not.toContain("Out of credits");
+  });
+});
+
+describe("a no that does not end free use says so (2026-12-25)", () => {
+  const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+
+  it("tells an older account in its 30 days until when it stays free, without the list of ways", async () => {
+    const term = fakeTerminal(40, 120);
+    const until = Date.now() + 20 * DAY;
+    const transition = { required: true, allowed: true, transitionUntil: until, ask: true };
+    const { c } = client({ start: { freeUse: transition } });
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: transition }) });
+    await settle(200);
+    stdin.send("2");
+    await settle(250);
+    const out = screen(term);
+    expect(out).toContain(flat(AD_CONSENT_WORDS.transition(until)));
+    expect(out).not.toContain("turns are not free");
+    expect(out).not.toContain("/local use a model running on your own machine");
+  });
+
+  it("does not claim turns are not free where the rule does not apply yet", async () => {
+    const term = fakeTerminal(40, 120);
+    const open = { required: false, allowed: true, transitionUntil: null, ask: true };
+    const { c } = client({ start: { freeUse: open } });
+    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: open }) });
+    await settle(200);
+    await type(stdin, "/ads off");
+    const out = screen(term);
+    expect(out).toContain(flat(AD_CONSENT_WORDS.declinedOpen));
+    expect(out).not.toContain("turns are not free");
+  });
+
+  it("never says a turn costs credits without the allowance to an account in its 30 days", async () => {
+    const term = fakeTerminal(40, 120);
+    const transition = { required: true, allowed: true, transitionUntil: Date.now() + 20 * DAY, ask: true };
+    const { c } = client({ start: { adContext: false, freeUse: transition }, refusals: 1 });
+    const { stdin } = mount(term, {
+      client: c,
+      preferences: prefs({ freeUse: transition, adContext: false, adAskedAt: Date.now() - DAY }),
+    });
+    await settle(150);
+    await type(stdin, "build the thing");
+    const out = screen(term);
+    expect(out).not.toContain("Without the free allowance");
+    expect(out).toContain("This turn would be free with your OK to the ad matched to what you type.");
   });
 });

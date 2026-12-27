@@ -157,11 +157,13 @@ describe("the paywall offers a free model", () => {
 
     expect(script.calls).toEqual([{ model: PAID, prompt: TASK }]);
 
-    stdin.write("\r"); // enter at the paywall opens the chooser
+    // The chooser is open at once (2026-12-25), its first row the model with
+    // the most turns left, so one enter switches and runs the request.
     await frameIn(lastFrame, { has: ["Pick a free model"] });
     expect(strip(lastFrame() ?? "")).toContain("Pick a free model");
+    expect(strip(lastFrame() ?? "")).toContain(`Press enter to switch to ${FREE}, free today (~31 turns left), and run your request there.`);
 
-    stdin.write("\r"); // and its first row is the model with the most turns left
+    stdin.write("\r");
     await tick(200);
 
     // The same prompt, on the free model, with nothing retyped in between.
@@ -179,7 +181,6 @@ describe("the paywall offers a free model", () => {
   it("keeps the wall on the chooser, because the free tier runs out and the wall does not", async () => {
     const script: Script = { free: FREE_MODELS, calls: [] };
     const { stdin, lastFrame } = await runIntoThePaywall(script);
-    stdin.write("\r");
     await frameIn(lastFrame, { has: ["earn credits instead", "offers pay ~51,000 credits on completion (median)"] });
 
     const chooser = strip(lastFrame() ?? "");
@@ -202,8 +203,7 @@ describe("the paywall offers a free model", () => {
     const script: Script = { free: FREE_MODELS, calls: [] };
     const { stdin, lastFrame } = await runIntoThePaywall(script);
 
-    stdin.write("\r");
-    await tick(120);
+    await frameIn(lastFrame, { has: ["Pick a free model"] });
     stdin.write(ESC);
     await tick(120);
     await frameIn(lastFrame, { hasNot: ["Pick a free model"] });

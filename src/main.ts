@@ -854,7 +854,7 @@ async function repl(
     sponsorEnabled({ isTTY: Boolean(process.stdout.isTTY), env: process.env, configEnabled: config.sponsor }) &&
     adBoxFits(process.stdout.columns ?? 80, process.stdout.rows ?? 24);
   client.setAdSurface(() => (adFromHere ? "terminal" : null));
-  const { streak, wallet, settings } = await startupReads(client, config.gatewayUrl);
+  const { streak, wallet, settings, termsNotice } = await startupReads(client, config.gatewayUrl);
   // Before the TUI, which reads `config.model` on its first frame.
   const preferences = await syncPreferences(client, config, settings);
   // Decided here rather than in the TUI because it is a question about this
@@ -875,6 +875,7 @@ async function repl(
     session,
     newAccount,
     preferences,
+    ...(termsNotice ? { termsNotice } : {}),
     initialTask: opts.task,
     ...(notices.length ? { notices } : {}),
     ...(initHint ? { initHint } : {}),
@@ -995,15 +996,17 @@ async function startupReads(client: GatewayClient, gatewayUrl: string) {
     // read of the account's ledger per REPL start, never on a poll.
     // The account's preferences ride along, so a model or an
     // effort chosen in the browser is the one this REPL opens on.
-    const [streak, wallet, settings] = await Promise.all([
+    const [streak, wallet, settings, termsNotice] = await Promise.all([
       client.claimStreak(),
       safeWallet(client, { premium: true }),
       client.getSettings(),
+      client.termsNotice(),
     ]);
     const balance = streak?.claimed ? streak.balance : wallet?.balance;
     return {
       streak,
       settings,
+      termsNotice,
       wallet: wallet && balance !== undefined ? { ...wallet, balance } : wallet,
     };
   } finally {
