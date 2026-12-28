@@ -91,11 +91,9 @@ export function adBoxFits(cols: number, rows: number): boolean {
  */
 export function tooSmallForAd(cols: number, rows: number, refused: boolean): string {
   const lines = [
-    "Free use comes with the ad above the input box, and this window is too small for it.",
-    `It is ${cols} × ${rows} (columns × rows); the ad needs at least ${BOX_MIN_COLS} × ${BOX_MIN_ROWS}.`,
-    refused
-      ? "Make the window larger or zoom out, then press enter to send your request again. It is kept."
-      : "Make the window larger or zoom out, and your turns are free again.",
+    `Make this window at least ${BOX_MIN_COLS} columns × ${BOX_MIN_ROWS} rows, or zoom out. It is ${cols} × ${rows}.`,
+    "Free use comes with the ad above the input box, which does not fit yet.",
+    ...(refused ? ["Your request is kept: press enter to send it again."] : []),
   ];
   return lines.join("\n");
 }

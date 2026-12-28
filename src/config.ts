@@ -107,6 +107,8 @@ export interface CliConfig {
    * immediately.
    */
   turns?: number;
+  /** The question after the first finished task has been put here (`first-task.ts`). */
+  firstTaskAsked?: boolean;
   /**
    * The one-time announcements this install has already shown, by id
    * (`announcements.ts`), so each appears once and not on every start.

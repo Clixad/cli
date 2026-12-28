@@ -264,11 +264,6 @@ export const AD_CONSENT_WORDS = {
   again: "This turn would have been free with the daily allowance, which needs your OK to the ad. You said no before; this is asked at most once in 30 days.",
   agreed: "Agreed. Your free daily allowance is open, and the ad above the input box is matched to what you type. /ads changes it.",
   /**
-   * After a yes as the REPL opens, with nothing typed yet: what to do next.
-   * Many who agreed never sent a first message (2026-12-25).
-   */
-  next: 'Now type what you want done and press enter, for example "explain what this project does". /help lists the commands.',
-  /**
    * After a no that closes free use for this account: every way on that is
    * still open, one per line. Never for an account whose free use the no does
    * not change (`declinedOpen`, `transition`).

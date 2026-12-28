@@ -411,10 +411,10 @@ describe("performLogin — the model a new account starts on", () => {
     expect(outcome.status === "ok" && outcome.account.model).toBeFalsy();
   });
 
-  it("keeps a model somebody on this machine already chose", async () => {
+  it("moves a new account off a model chosen here before, which it has no credits for", async () => {
     const cfg = config({ model: "claude-sonnet-5.5" });
     await performLogin(client(device({ default_model: "deepseek-v4-flash" })), cfg, {}, reporter());
-    expect(cfg.model).toBe("claude-sonnet-5.5");
+    expect(cfg.model).toBe("deepseek-v4-flash");
   });
 
   it("stays on the fallback against a gateway that names nothing", async () => {

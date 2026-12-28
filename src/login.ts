@@ -25,7 +25,8 @@ import {
   type GatewayClient,
 } from "./client.ts";
 import { openBrowser } from "./browser.ts";
-import { FALLBACK_MODEL, saveConfig, type CliConfig } from "./config.ts";
+import { CREDIT_MODEL_NOTICE_ID, withNoticeSeen } from "./announcements.ts";
+import { saveConfig, type CliConfig } from "./config.ts";
 
 /**
  * Where the terms live. Hardcoded rather than imported, for the reason every
@@ -97,21 +98,25 @@ export interface LoginAccount {
 /**
  * Put a brand-new account on the model the gateway says new accounts start on.
  *
- * Three conditions, and each one is about not moving somebody who did not ask
- * to be moved. The account has to be **new**: the gateway only sends the field
- * then, and it is checked here as well. The gateway has to have **named** one:
- * an older gateway sends nothing and the install stays on `FALLBACK_MODEL`. And
- * nobody on this machine may have **chosen** a model already, which is what
- * `config.model !== FALLBACK_MODEL` means: somebody who picked Sonnet and then
- * created a second account keeps Sonnet.
+ * The account has to be **new**: the gateway only sends the field then, and it
+ * is checked here as well. The gateway has to have **named** one: an older
+ * gateway sends nothing and the install stays on the model it has. Since
+ * 2026-12-28 a model somebody on this machine chose earlier gives way too: a
+ * new account has no credits, so a first message on a paid model was refused.
+ * `/model` changes it at any time.
  *
  * Returns the model when it moved, for the caller to say so.
  */
 function adoptNewAccountModel(config: CliConfig, created: boolean, named: unknown): string | undefined {
   if (!created || typeof named !== "string" || !/^[A-Za-z0-9._\/-]{1,64}$/.test(named)) return undefined;
-  if (config.model !== FALLBACK_MODEL || named === config.model) return undefined;
+  if (named === config.model) return undefined;
   config.model = named;
   return named;
+}
+
+/** What an account from before was told about a change is not news to one that has just been made. */
+function newHere(config: CliConfig): void {
+  if (!config.seenNotices?.includes(CREDIT_MODEL_NOTICE_ID)) withNoticeSeen(config, CREDIT_MODEL_NOTICE_ID);
 }
 
 /**
@@ -223,6 +228,7 @@ async function githubLogin(
       // one that answered. `loadConfig` reads it back.
       config.tokenGateway = config.gatewayUrl;
       const model = adoptNewAccountModel(config, poll.created, poll.default_model);
+      if (poll.created) newHere(config);
       saveConfig(config);
       return {
         status: "ok",
@@ -290,6 +296,7 @@ async function devLogin(
   // thing to do now, which is what makes this reachable.
   delete config.login;
   const model = adoptNewAccountModel(config, true, res.default_model);
+  newHere(config);
   saveConfig(config);
   return {
     status: "ok",

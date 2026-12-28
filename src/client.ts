@@ -5,6 +5,8 @@
  */
 import { gzipSync } from "node:zlib";
 import type { CliConfig } from "./config.ts";
+import type { Failure } from "./failure.ts";
+import type { FirstTaskReason } from "./first-task.ts";
 import { VERSION } from "./version.ts";
 import { parseTaskShape, type TaskShape } from "./estimate.ts";
 import type { AdFormat } from "./sponsor/formats.ts";
@@ -1487,7 +1489,7 @@ function neverConnected(code: string | undefined): boolean {
 }
 
 /** The low-level code behind undici's "fetch failed", when there is one. */
-function networkCode(err: unknown): string | undefined {
+export function networkCode(err: unknown): string | undefined {
   let cause: unknown = (err as { cause?: unknown })?.cause;
   // undici nests the socket error one or two levels down, depending on the
   // path, and a refused connection to a host with both an IPv4 and an IPv6
@@ -1841,6 +1843,33 @@ export class GatewayClient {
       return parseAccountSettings(await res.json());
     } catch {
       return null;
+    }
+  }
+
+  /** The answer to the one question after an account's first finished task. Best-effort, and only what was picked. */
+  async sendFirstTask(solved: boolean, reason?: FirstTaskReason): Promise<void> {
+    await this.postQuietly("/v1/feedback/first-task", { solved, ...(reason ? { reason } : {}) });
+  }
+
+  /**
+   * That something failed here: the kind and a short code, never a message, a
+   * prompt or a path (`failure.ts`). True once the gateway has it.
+   */
+  async reportFailure(failure: Failure, signal?: AbortSignal): Promise<boolean> {
+    return this.postQuietly("/v1/failures", failure, signal);
+  }
+
+  private async postQuietly(path: string, body: unknown, signal?: AbortSignal): Promise<boolean> {
+    try {
+      const res = await gatewayFetch(`${this.config.gatewayUrl}${path}`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+      });
+      return res.ok;
+    } catch {
+      return false;
     }
   }
 

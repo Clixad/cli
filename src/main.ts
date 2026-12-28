@@ -62,11 +62,15 @@ import { collectContext, shouldSuggestInit } from "./context.ts";
 import { denyAll } from "./permissions.ts";
 import { TodoList } from "./todos.ts";
 import { shells } from "./shells.ts";
-import { hasSessionIn, latestSession, listSessions, loadSession, sameDirectory, type StoredSession } from "./session.ts";
+import { lastSessionIn, latestSession, listSessions, loadSession, sameDirectory, type StoredSession } from "./session.ts";
 import { contextTokensFor, runKimiCode } from "./kimi.ts";
 import { clearScreen } from "./banner.ts";
 import { sponsorEnabled } from "./sponsor/render.ts";
 import { adBoxFits } from "./sponsor/box.ts";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { crashOf } from "./failure.ts";
+import { readFolder } from "./start.ts";
 import { loadTui } from "./tui/load.ts";
 import { openBrowser } from "./browser.ts";
 import { palette } from "./color.ts";
@@ -854,19 +858,33 @@ async function repl(
     sponsorEnabled({ isTTY: Boolean(process.stdout.isTTY), env: process.env, configEnabled: config.sponsor }) &&
     adBoxFits(process.stdout.columns ?? 80, process.stdout.rows ?? 24);
   client.setAdSurface(() => (adFromHere ? "terminal" : null));
-  const { streak, wallet, settings, termsNotice } = await startupReads(client, config.gatewayUrl);
+  const reads = startupReads(client, config.gatewayUrl);
+  // The folder and the last session in it, read while the gateway answers.
+  const cwd = process.cwd();
+  const lastSession = session ? undefined : lastSessionIn(cwd);
+  const folder = readFolder(cwd);
+  const { streak, wallet, settings, termsNotice } = await reads;
   // Before the TUI, which reads `config.model` on its first frame.
   const preferences = await syncPreferences(client, config, settings);
   // Decided here rather than in the TUI because it is a question about this
   // directory and this machine's saved sessions, which a render should not
-  // depend on. `hasSessionIn` is asked only when the directory qualifies, so a
-  // project that already has a CLIXAD.md costs nothing at startup.
-  const cwd = process.cwd();
-  const initHint = shouldSuggestInit(cwd) ? { returning: hasSessionIn(cwd) } : undefined;
+  // depend on.
+  const initHint = shouldSuggestInit(cwd) ? { returning: Boolean(session || lastSession) } : undefined;
   clearScreen();
   // Loaded lazily so ink/react never slow down the one-shot commands, and
   // through `loadTui` so a session of any length does not run out of heap.
   const { startTui } = await loadTui();
+  // A crash is reported as its class and the place in our own bundle, then
+  // ends the program the way Node does (`failure.ts`).
+  const crashed = async (err: unknown) => {
+    if (config.token) await client.reportFailure(crashOf(err, dirname(fileURLToPath(import.meta.url))), AbortSignal.timeout(CRASH_REPORT_MS));
+  };
+  const onCrash = (err: unknown) => {
+    process.exitCode = 1;
+    console.error(err);
+    void crashed(err).finally(() => process.exit(1));
+  };
+  process.once("uncaughtException", onCrash);
   await startTui({
     client,
     config,
@@ -879,6 +897,11 @@ async function repl(
     initialTask: opts.task,
     ...(notices.length ? { notices } : {}),
     ...(initHint ? { initHint } : {}),
+    folder,
+    ...(lastSession ? { lastSession } : {}),
+  }).catch(async (err: unknown) => {
+    await crashed(err);
+    throw err;
   });
 }
 
@@ -976,6 +999,8 @@ async function safeWallet(client: GatewayClient, opts: { premium?: boolean } = {
  * after the grant, whichever order the two reads happened in.
  */
 const CONNECTING_AFTER_MS = 700;
+/** How long the end of a crashed session waits for its report. */
+const CRASH_REPORT_MS = 1_500;
 const WAKING_AFTER_MS = 6_000;
 
 async function startupReads(client: GatewayClient, gatewayUrl: string) {

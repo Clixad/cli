@@ -151,46 +151,63 @@ export function listSessions(cwd?: string, limit = 20): SessionMeta[] {
   return metas.slice(0, limit);
 }
 
+/** What the start screen says about the last session in a directory. */
+export interface LastSession {
+  id: string;
+  title: string;
+  /** When it was last written, ms. */
+  updated: number;
+}
+
 /**
- * Whether any saved session was started in `cwd`, which is how the REPL knows
- * somebody is coming back to a project rather than opening it for the first
- * time.
+ * The newest saved session started in `cwd`, which is how the REPL knows
+ * somebody is coming back to a project, and what it offers to carry on with.
  *
- * Asked at every start, so it reads only the head of each file: `saveSession`
- * writes `cwd` before the messages, and parsing fifty whole conversations to
- * answer a yes-or-no question would put their size on the startup path. A head
- * that does not reach `cwd` (a title longer than the window) falls back to a
- * full read of that one file.
+ * Asked at every start, so it reads only the head of each file, newest first,
+ * and stops at the first match: `saveSession` writes `cwd` and the title before
+ * the messages, and parsing two hundred whole conversations would put their
+ * size on the startup path. A head that does not reach `cwd` (a path longer
+ * than the window) falls back to a full read of that one file.
  */
-export function hasSessionIn(cwd: string): boolean {
-  if (!existsSync(SESSION_DIR)) return false;
+export function lastSessionIn(cwd: string): LastSession | undefined {
+  if (!existsSync(SESSION_DIR)) return undefined;
   try {
-    for (const name of readdirSync(SESSION_DIR)) {
-      if (!name.endsWith(".json")) continue;
-      const path = join(SESSION_DIR, name);
+    const files = readdirSync(SESSION_DIR)
+      .filter((n) => n.endsWith(".json"))
+      .map((n) => ({ n, updated: statSync(join(SESSION_DIR, n)).mtimeMs }))
+      .sort((a, b) => b.updated - a.updated);
+    for (const { n, updated } of files) {
+      const id = n.slice(0, -5);
       let head = "";
-      const fd = openSync(path, "r");
+      const fd = openSync(join(SESSION_DIR, n), "r");
       try {
         const buf = Buffer.alloc(4096);
         head = buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString("utf8");
       } finally {
         closeSync(fd);
       }
-      // The first `"cwd":` is the field: every key ahead of it is a date or
-      // an id, and a quote inside the title further on is escaped.
-      const field = /"cwd":("(?:[^"\\]|\\.)*")/.exec(head)?.[1];
-      let stored: string | undefined;
-      try {
-        stored = field ? (JSON.parse(field) as string) : loadSession(name.slice(0, -5))?.cwd;
-      } catch {
-        stored = undefined;
-      }
-      if (stored && sameDirectory(stored, cwd)) return true;
+      // Every key ahead of the messages is a date, an id or these two, and a
+      // quote inside a value further on is escaped.
+      const stored = field(head, "cwd") ?? loadSession(id)?.cwd;
+      if (stored && sameDirectory(stored, cwd)) return { id, title: field(head, "title") ?? "", updated };
     }
   } catch {
     // A directory we cannot read is not a reason to say anything at startup.
   }
-  return false;
+  return undefined;
+}
+
+function field(head: string, name: string): string | undefined {
+  const raw = new RegExp(`"${name}":("(?:[^"\\\\]|\\\\.)*")`).exec(head)?.[1];
+  try {
+    return raw ? (JSON.parse(raw) as string) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function hasSessionIn(cwd: string): boolean {
+  return lastSessionIn(cwd) !== undefined;
 }
 
 /** The session to pick up with `--continue`: newest in this directory. */

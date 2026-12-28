@@ -24,7 +24,6 @@ import { App } from "../src/tui/app.tsx";
 import type { CliConfig } from "../src/config.ts";
 import { PaywallError, type AccountSettings, type ChatTurn, type GatewayClient, type WalletInfo } from "../src/client.ts";
 import { BOX_MIN_COLS, BOX_MIN_ROWS, ROOM_FOR_AD_NOW, tooSmallForAd } from "../src/sponsor/box.ts";
-import { FIRST_PROMPT_HINT } from "../src/tui/app.tsx";
 import type { AdFormat } from "../src/sponsor/formats.ts";
 import type { DirectAnswer } from "../src/sponsor/direct.ts";
 import { AD_CONSENT_TITLE, AD_CONSENT_WORDS, NO_PREFERENCES, type TurnPreferences } from "../src/preferences.ts";
@@ -295,8 +294,6 @@ describe("the question when the REPL opens", () => {
     const flat = (t: string) => t.replace(/\s+/g, " ").trim();
     for (const line of AD_CONSENT_WORDS.declined.split("\n")) expect(flat(screen(term))).toContain(flat(line));
     expect(flat(screen(term))).toContain("/local use a model running on your own machine");
-    // A no gets no line about what to type; that follows a yes.
-    expect(screen(term)).not.toContain(AD_CONSENT_WORDS.next);
     await type(stdin, TYPED);
     expect(contexts).toEqual([undefined]);
   });
@@ -671,22 +668,6 @@ describe("the free figures on screen (2026-12-07)", () => {
 describe("the first steps (2026-12-25)", () => {
   const flat = (t: string) => t.replace(/\s+/g, " ").trim();
 
-  it("says what to type after a yes, and the empty box shows an example until the first message", async () => {
-    const term = fakeTerminal(40, 120);
-    const { c } = client();
-    const { stdin } = mount(term, { client: c, preferences: prefs({ freeUse: RULE }) });
-    await settle(200);
-    stdin.send("1");
-    await settle(250);
-    expect(screen(term)).toContain(flat(AD_CONSENT_WORDS.next));
-    expect(screenOf(term).rows.join("\n")).toContain(FIRST_PROMPT_HINT.trim());
-    await type(stdin, "explain this");
-    await settle(150);
-    expect(screen(term)).toContain("Done.");
-    // Once the conversation has a message, the box is empty and says nothing.
-    expect(screenOf(term).rows.join("\n")).not.toContain(FIRST_PROMPT_HINT.trim());
-  });
-
   it("says the window's size and the size the ad needs instead of out of credits, and sends again once it fits", async () => {
     const small = BOX_MIN_ROWS - 4;
     const term = fakeTerminal(small, 100);
@@ -699,9 +680,7 @@ describe("the first steps (2026-12-25)", () => {
     await type(stdin, "fix the test");
     const out = screen(term);
     for (const line of tooSmallForAd(100, small, true).split("\n")) expect(out).toContain(flat(line));
-    // A refused first message is not in the conversation, and the example does not come back.
-    expect(screenOf(term).rows.join("\n")).not.toContain(FIRST_PROMPT_HINT.trim());
-    expect(out).toContain(`the ad needs at least ${BOX_MIN_COLS} × ${BOX_MIN_ROWS}`);
+    expect(out).toContain(`at least ${BOX_MIN_COLS} columns × ${BOX_MIN_ROWS} rows`);
     expect(out).not.toContain("Out of credits");
     expect(turns()).toBe(1);
     // Larger: said once, and enter sends the kept request again.
@@ -722,7 +701,6 @@ describe("the first steps (2026-12-25)", () => {
     await settle(200);
     stdin.send("1");
     await settle(250);
-    expect(screen(term)).toContain(flat(AD_CONSENT_WORDS.next));
     for (const line of tooSmallForAd(100, small, false).split("\n")) expect(screen(term)).toContain(flat(line));
   });
 

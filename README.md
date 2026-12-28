@@ -134,8 +134,7 @@ public GitHub issue. See [SECURITY.md](https://github.com/clixad/cli/blob/main/S
 ## Status
 
 Pre-release, published under the `beta` dist-tag. `npx clixad` resolves to the latest published
-version. Account creation is decided by the gateway, so a fresh install may land on a waitlist until
-signups are open.
+version. Signups are open: `clixad` creates your account with GitHub the first time you run it.
 
 ## License
 

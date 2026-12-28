@@ -172,11 +172,15 @@ import {
   loadHistory,
   loadSession,
   MAX_SESSIONS,
+  type LastSession,
   newSessionId,
   saveHistory,
   saveSession,
   type StoredSession,
 } from "../session.ts";
+import { FailureOutbox, failureOf } from "../failure.ts";
+import { FIRST_TASK_REASONS, firstTaskDue, type FirstTaskReason } from "../first-task.ts";
+import { firstTurnOf, nextStep, whenLabel, type FolderStart } from "../start.ts";
 import { createTally, recordImpression } from "../sponsor/counter.ts";
 import { sponsorSource, type SponsorFacts } from "../sponsor/provider.ts";
 import { AD_FORMATS, type AdFormat, type ExtraAdFormat } from "../sponsor/formats.ts";
@@ -658,6 +662,10 @@ export interface AppProps {
    * second one begins.
    */
   initHint?: { returning: boolean } | undefined;
+  /** What this folder is and what to offer in it before the first message (`start.ts`); absent offers nothing. */
+  folder?: FolderStart | undefined;
+  /** The last session in this directory, for "last time" on the start screen. */
+  lastSession?: LastSession | undefined;
   /**
    * Run `/update`, instead of npm on this machine. A seam for `sponsorDirect`'s
    * reason: what is tested is how the REPL words every outcome, and the real
@@ -756,6 +764,8 @@ interface Picker {
    * about the ad when the REPL opens, which free use waits on.
    */
   required?: boolean;
+  /** A question somebody may simply type past: text closes it like esc and lands in the box, and enter without a choice skips it. */
+  typePast?: boolean;
 }
 
 /** What the picker's subtitle says between the two presses of `d`. */
@@ -775,6 +785,8 @@ export function App({
   sponsorDirect,
   sponsorImpression,
   initHint,
+  folder,
+  lastSession,
   preferences,
   update,
 }: AppProps) {
@@ -902,8 +914,11 @@ export function App({
     [],
   );
   const [busy, setBusy] = useState(false);
-  /** Whether a turn has started in this REPL: the box's example goes for good then, a refused first message included. */
+  /** Whether a turn has started in this REPL: what the start offers goes for good then, a refused first message included. */
   const [sentOnce, setSentOnce] = useState(false);
+  /** After a conversation's first answer, the one thing worth doing next, in the empty box until something is typed. */
+  const [nextTask, setNextTask] = useState<string | undefined>(undefined);
+  const failuresRef = useRef(new FailureOutbox(client));
   const [live, setLive] = useState<Live | null>(null);
   /**
    * The balance, or undefined while it has not been read.
@@ -1982,10 +1997,8 @@ export function App({
     if (!startQuestionRef.current) return;
     askAdConsent("start", (agreed) => {
       startQuestionRef.current = false;
-      // A yes with nothing typed yet: say what to do now (2026-12-25). A task
-      // from the command line runs instead, and needs no such line.
-      if (agreed && !initialTask) push({ kind: "notice", text: `  ${AD_CONSENT_WORDS.next}` });
-      // And when the window is too small for the ad the yes was for, say so
+      // What to do now is under the banner: the start's suggestions, which
+      // come back as this closes. When the window is too small for the ad the yes was for, say so
       // now, in numbers, rather than at the first refused turn.
       if (agreed && sizeKeepsAdOff()) {
         push({
@@ -2038,7 +2051,8 @@ export function App({
     // Said once as the REPL opens, where the rule applies and nothing here
     // can show the ad: every free turn would be refused, so say why first.
     const use = preferences?.freeUse;
-    if (use?.required && use.transitionUntil === null && !adSurfaceRef.current()) {
+    // Behind the question when that opens first, which says it after a yes.
+    if (use?.required && use.transitionUntil === null && !startQuestionRef.current && !adSurfaceRef.current()) {
       // Said in numbers when the window's size is the only reason (2026-12-25).
       const text = sizeKeepsAdOff() ? tooSmallForAd(colsRef.current, rowsRef.current, false) : AD_CONSENT_WORDS.noSurface;
       push({ kind: "notice", tone: "warn", text: text.split("\n").map((l) => `  ${l}`).join("\n") });
@@ -2494,6 +2508,26 @@ export function App({
     [commitTool, push],
   );
 
+  /** Carry on with a saved conversation: `/resume`, and tab on the start screen. */
+  const takeUpSession = useCallback(
+    (found: StoredSession) => {
+      setMessages(found.messages);
+      // The title travels with the id: without it the next turn would
+      // rename the conversation just resumed after whatever was typed into it.
+      sessionRef.current = { id: found.id, started: found.started, title: found.title };
+      // The task list, the rating and the network's ad belong to the
+      // conversation that was on screen, as `/clear` has it.
+      todosRef.current = new TodoList();
+      setNetAd(null);
+      boxImpressionRef.current = null;
+      serviceRef.current = null;
+      lastTurnRef.current = null;
+      setNextTask(undefined);
+      replayConversation(found);
+    },
+    [replayConversation],
+  );
+
   // `clixad --continue` and `clixad --resume <id>`: the conversation the REPL
   // opened with, drawn under the startup notices so it ends just above the box.
   useEffect(() => {
@@ -2716,6 +2750,7 @@ export function App({
       abortRef.current = ac;
       setBusy(true);
       setSentOnce(true);
+      setNextTask(undefined);
       setStartedAt(Date.now());
       streamRef.current = freshStream();
       turnCharsRef.current = 0;
@@ -3015,6 +3050,10 @@ export function App({
           };
           turnCountRef.current += 1;
           config.turns = turnCountRef.current;
+          void failuresRef.current.flush();
+          const did = next.flatMap((m) => (m.tool_calls ?? []).map((c) => ({ name: c.function.name, args: c.function.arguments })));
+          if (folder && next.filter((m) => m.role === "user").length === 1) setNextTask(nextStep(folder, firstTurnOf(did)));
+          firstTaskRef.current ||= !directRef.current && firstTaskDue(config.firstTaskAsked, turnCountRef.current, did.length > 0);
           saveConfig(config);
           // A first session here that has become real work: suggest the file
           // that lets the next one start where this one is. Checked again at
@@ -3031,6 +3070,7 @@ export function App({
           }
         }
       } catch (err) {
+        if (!directRef.current) failuresRef.current.add(failureOf(err));
         // An answer cut off by the failure stays as far as it got, above the
         // notice that says what happened.
         if (streamRef.current.streamed) finishStream();
@@ -3950,6 +3990,7 @@ export function App({
         // longer remember stayed sitting there.
         case "clear":
           setMessages([]);
+          setNextTask(undefined);
           setEntries([]);
           setStaticEpoch((n) => n + 1);
           outputsRef.current = [];
@@ -4479,18 +4520,7 @@ export function App({
               push({ kind: "notice", tone: "error", text: `  no such session: ${id}` });
               return;
             }
-            setMessages(found.messages);
-            // The title travels with the id: without it the next turn would
-            // rename the conversation just resumed after whatever was typed into it.
-            sessionRef.current = { id: found.id, started: found.started, title: found.title };
-            // The task list, the rating and the network's ad belong to the
-            // conversation that was on screen, as `/clear` has it.
-            todosRef.current = new TodoList();
-            setNetAd(null);
-            boxImpressionRef.current = null;
-            serviceRef.current = null;
-            lastTurnRef.current = null;
-            replayConversation(found);
+            takeUpSession(found);
           };
           // A typed id skips the picker: `/resume <id>` is what the notices and
           // `clixad --resume` both print, so it has to work as written.
@@ -4665,7 +4695,7 @@ export function App({
           push({ kind: "notice", tone: "warn", text: `  unknown command: /${cmd} — try /help` });
       }
     },
-    [askAdConsent, askMcpApproval, client, cols, config, cycleMode, exit, handleEvent, model, modelTaskHints, premium, push, replayConversation, root, runAdWall, runBusy, runBuy, runLogin, runTurn, setAdConsent, setPremium, update, writeToStdout],
+    [askAdConsent, askMcpApproval, client, cols, config, cycleMode, exit, handleEvent, model, modelTaskHints, premium, push, takeUpSession, root, runAdWall, runBusy, runBuy, runLogin, runTurn, setAdConsent, setPremium, update, writeToStdout],
   );
 
   /**
@@ -4851,6 +4881,34 @@ export function App({
   }, [client, push, runBusy, wallet]);
 
   /**
+   * After the first finished task, once: did that solve it? (`first-task.ts`)
+   * Not while something is already being typed; the next turn asks instead.
+   */
+  const firstTaskRef = useRef(false);
+  const askFirstTask = useCallback(async () => {
+    firstTaskRef.current = false;
+    config.firstTaskAsked = true;
+    saveConfig(config);
+    const ask = (title: string, subtitle: string, items: PickerItem[]) =>
+      new Promise<string | null>((resolve) => {
+        // No row is marked: an enter out of habit is not an answer.
+        setPickerSel(-1);
+        setPicker({ title, subtitle, items, typePast: true, onPick: (i) => resolve(i.value), onCancel: () => resolve(null) });
+      });
+    const answer = await ask("Did that solve it?", "Asked once. Only your answer is sent · esc or typing skips", [
+      { value: "yes", label: "yes", hint: "" },
+      { value: "no", label: "no", hint: "" },
+    ]);
+    if (answer === null) return;
+    void client.sendFirstTask(answer === "yes");
+    if (answer === "yes") return;
+    const reason = await ask("What went wrong?", "Optional · esc or typing skips", FIRST_TASK_REASONS.map((r) => ({ ...r, hint: "" })));
+    if (reason === null) return;
+    void client.sendFirstTask(false, reason as FirstTaskReason);
+    push({ kind: "notice", text: "  Thanks, that helps." });
+  }, [client, config, push]);
+
+  /**
    * Run `line`, then whatever was typed while it ran.
    *
    * The loop lives here rather than in an effect on `busy` for a reason: an
@@ -4872,11 +4930,12 @@ export function App({
       // measured against the last of them, not the first.
       // Not on the user's own key or a local model: the rating names a Clixad
       // model, and the answer came from somewhere else.
-      if (lastTurnRef.current && !directRef.current && turnCountRef.current % FEEDBACK_TURN_INTERVAL === 0) {
+      if (firstTaskRef.current && ed.isEmpty(editorRef.current)) await askFirstTask();
+      else if (lastTurnRef.current && !directRef.current && turnCountRef.current % FEEDBACK_TURN_INTERVAL === 0) {
         await askFeedback();
       }
     },
-    [askFeedback, dequeue, dispatchLine],
+    [askFeedback, askFirstTask, dequeue, dispatchLine],
   );
 
   const submit = useCallback(
@@ -4931,6 +4990,13 @@ export function App({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once
   }, []);
 
+  // What the start offers while nothing has been sent (`start.ts`): the last
+  // session in this folder, or else the folder's own suggestions.
+  const [last, setLast] = useState(lastSession);
+  const atStart = !sentOnce && messages.length === 0;
+  const startLast = atStart ? last : undefined;
+  const startTasks = atStart && !startLast ? (folder?.tasks ?? []) : [];
+
   // ---- completion menu ----------------------------------------------------
   const text = ed.toText(editor);
   const cursor = ed.offset(editor);
@@ -4971,10 +5037,17 @@ export function App({
    *
    * A modal owns the keyboard, so a paste into one is dropped rather than
    * queued behind it — landing in the editor underneath a dialog would be
-   * invisible until the dialog closed.
+   * invisible until the dialog closed. The one exception is a question that
+   * may be typed past (`typePast`): a paste closes it the way a letter does.
    */
   usePaste((text) => {
-    if (ask || picker || plan || buy) return;
+    if (ask || plan || buy) return;
+    if (picker) {
+      if (!picker.typePast) return;
+      const cancel = picker.onCancel;
+      setPicker(null);
+      cancel?.();
+    }
     setEditor((state) => ed.insert(state, text));
     lastTextAtRef.current = Date.now();
     setHistIdx(-1);
@@ -5122,7 +5195,16 @@ export function App({
     }
 
     // The picker is modal: arrows or a row number, Enter confirms, Esc cancels.
-    if (picker) {
+    // Text typed at a question that may be typed past closes it and is then
+    // handled like any other text, an unbracketed paste over several lines included.
+    const typedPast =
+      picker?.typePast && ch && !key.ctrl && !key.meta && !key.return && !/^[1-9]$/.test(ch) && /[^\x00-\x1f\x7f]/.test(ch) && !ch.startsWith("\x1b");
+    if (picker && typedPast) {
+      const cancel = picker.onCancel;
+      setPicker(null);
+      cancel?.();
+    }
+    if (picker && !typedPast) {
       const n = picker.items.length;
       // `d` twice deletes the highlighted row, where the picker allows it. The
       // first press only asks, so a stray key never deletes anything.
@@ -5168,6 +5250,12 @@ export function App({
         return picker.onPick(choice);
       }
       if (key.return) {
+        // A question that may be typed past is skipped by an enter that chose nothing.
+        if (pickerSel < 0 && picker.typePast) {
+          const cancel = picker.onCancel;
+          setPicker(null);
+          return cancel?.();
+        }
         // Nothing selected yet: enter waits for a choice rather than making one.
         if (pickerSel < 0) return setPickerNote("Nothing is selected: choose a row with ↑↓ or its number, then enter.");
         const choice = picker.items[Math.min(pickerSel, n - 1)];
@@ -5297,6 +5385,19 @@ export function App({
       }
     }
 
+    // Tab takes what the empty box offers: the last session here, the next
+    // step after a first answer, or a suggestion, each further tab the next.
+    if (key.tab && !busy) {
+      if (startLast && ed.isEmpty(editorRef.current)) {
+        const found = loadSession(startLast.id);
+        if (found) return takeUpSession(found);
+        return setLast(undefined);
+      }
+      const task = nextTask && ed.isEmpty(editorRef.current) ? nextTask : startTasks[(startTasks.indexOf(ed.toText(editorRef.current)) + 1) % startTasks.length];
+      if (task && (ed.isEmpty(editorRef.current) || startTasks.includes(ed.toText(editorRef.current)))) return setEditor(ed.fromText(task));
+      return;
+    }
+
     if (key.return) {
       if (key.meta || key.shift) return setEditor(ed.newline);
       if (ed.endsWithContinuation(editorRef.current)) return setEditor(ed.continueLine);
@@ -5391,10 +5492,17 @@ export function App({
   // before a slot is reported, since a line hidden by a dialog for the whole
   // turn was never seen.
   const modalOpen = Boolean(picker || ask || plan || buy);
-  // In an empty box before the first message of a conversation, an example of
-  // what to type (2026-12-25), cut to the row so it never wraps.
-  const firstHint =
-    !sentOnce && messages.length === 0 && ed.isEmpty(editor) && !busy && !modalOpen ? fitRow(FIRST_PROMPT_HINT, Math.max(0, cols - 3)) : "";
+  // Above the box before the first message, a row each: what this folder is
+  // where that is news, and what tab takes. Gone once something else is typed.
+  const boxText = ed.toText(editor);
+  const offering = !busy && !modalOpen && menu.length === 0 && (boxText === "" || startTasks.includes(boxText));
+  const wantRows: { text: string; on: boolean }[] = !offering
+    ? []
+    : [
+        ...(atStart && folder?.note ? [{ text: `  ${folder.note}`, on: false }] : []),
+        ...(startLast ? [{ text: `  ${lastTimeLine(startLast, Math.max(8, cols - 2))}`, on: false }] : []),
+        ...startTasks.map((t) => ({ text: `  ${t === boxText ? "❯" : "·"} ${t}`, on: t === boxText })),
+      ];
   modalOpenRef.current = modalOpen;
   // The network's ad as a box, laid out at this width, or nothing: the
   // sponsored line off since it arrived, a terminal too narrow or too short
@@ -5514,6 +5622,22 @@ export function App({
   const busyHeight = grant(busy ? 2 : 0); // marginTop + the line itself
   const showStatus = grant(2) > 0;
   const queueRows = grant(queuedRows.length) > 0 ? queuedRows : [];
+  // All of them and the blank row above, or none: half a list reads as the whole.
+  const startRows = wantRows.length && grant(wantRows.length + 1) > 0 ? wantRows : [];
+  // In the empty box, what tab does here, cut to the row so it never wraps.
+  const boxHint =
+    !offering || boxText !== ""
+      ? ""
+      : fitRow(
+          startLast
+            ? pickHint(startRows.length ? START_HINTS.last : [` Tab: continue "${startLast.title}"`], Math.max(1, cols - 3))
+            : startTasks.length
+              ? pickHint(!startRows.length ? START_HINTS.idea : startTasks.length > 1 ? START_HINTS.tasks : START_HINTS.one, Math.max(1, cols - 3))
+              : nextTask && messages.length > 0
+                ? ` Next: ${nextTask} (tab)`
+                : "",
+          Math.max(0, cols - 3),
+        );
   // The network's ad, in the top bar's place, only where the conversation
   // keeps `BOX_MIN_FREE_ROWS` after it: it is ours, and the answer is not.
   const boxHeight = boxLayout && slack - boxLayout.height >= BOX_MIN_FREE_ROWS ? grant(boxLayout.height) : 0;
@@ -5530,7 +5654,7 @@ export function App({
 
   const inputBoxHeight = inputRows + (inputBorder ? 2 : 0);
   const chromeHeight =
-    inputBoxHeight + boxHeight + (showStatus ? 2 : 0) + (showSponsor ? 1 : 0) + (showStatusBar ? 1 : 0) + queueRows.length;
+    inputBoxHeight + boxHeight + (showStatus ? 2 : 0) + (showSponsor ? 1 : 0) + (showStatusBar ? 1 : 0) + queueRows.length + (startRows.length ? startRows.length + 1 : 0);
 
   // What the frame actually carries, for `drawnRef`: an impression is reported
   // only if its row was drawn, and the effect runs after the commit that drew
@@ -6246,6 +6370,14 @@ export function App({
           </Text>
         ))}
 
+        {/* What the start offers, until something is typed or sent. */}
+        {startRows.map((row, i) => (
+          <Text key={i} dimColor={!row.on} {...(row.on ? { color: MANGO_BRIGHT } : {})} wrap="truncate-end">
+            {fitRow(row.text, cols)}
+          </Text>
+        ))}
+        {startRows.length ? <Text> </Text> : null}
+
         {/* The network's ad: the box above the input, in the top bar's place. */}
         {showBox && boxLayout && netAd ? (
           <AdBoxView layout={boxLayout} color={adColor} link={linkable ? netAd.link : undefined} />
@@ -6269,13 +6401,13 @@ export function App({
           <Box borderStyle="single" borderColor={SLATE} borderLeft={false} borderRight={false}>
             <Text color={MANGO_BRIGHT}>❯ </Text>
             <Text>{renderInput(editor, inputFrom, inputRows)}</Text>
-            {firstHint ? <Text dimColor>{firstHint}</Text> : null}
+            {boxHint ? <Text dimColor>{boxHint}</Text> : null}
           </Box>
         ) : (
           <Box>
             <Text color={MANGO_BRIGHT}>❯ </Text>
             <Text>{renderInput(editor, inputFrom, inputRows)}</Text>
-            {firstHint ? <Text dimColor>{firstHint}</Text> : null}
+            {boxHint ? <Text dimColor>{boxHint}</Text> : null}
           </Box>
         )}
 
@@ -6399,8 +6531,19 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * viewport — see the layout comment. `from` is chosen so the caret is always
  * inside it, so scrolling is invisible until the buffer is genuinely too tall.
  */
-/** What an empty box says before the first message of a conversation. */
-export const FIRST_PROMPT_HINT = ' Try "explain what this project does"';
+/** The dim text in the empty box, widest first: what tab does with the rows above it. */
+export const START_HINTS = {
+  tasks: [" Type a task, or press tab to pick one of these", " Type a task, or tab to pick one", " A task, or tab"],
+  one: [" Type a task, or press tab to take this one", " A task, or tab"],
+  idea: [" Type a task, or press tab for an idea", " A task, or tab"],
+  last: [" Type to start new, or press tab to continue", " Type, or tab to continue"],
+};
+
+/** "Last time: add a login page · yesterday", the title cut first. */
+function lastTimeLine(last: LastSession, cols: number): string {
+  const when = ` · ${whenLabel(last.updated)}`;
+  return `${fitRow(`Last time: ${last.title.replace(/\s+/g, " ") || "a session without a title"}`, Math.max(1, cols - visibleLength(when)))}${when}`;
+}
 
 function renderInput(state: ed.EditorState, from: number, rows: number): React.ReactNode {
   return state.lines.slice(from, from + rows).map((line, i) => {
