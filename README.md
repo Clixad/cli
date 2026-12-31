@@ -8,7 +8,7 @@ so, and picking yours again with `/model` stays on it with credits. Our own
 surveys and the daily login streak raise the limit, each for that day and the next. You earn credits
 on the offer walls or buy them. They work on every model and do not expire. Free models use the free
 limit first, then credits. Anthropic and Google do not offer their models in every country;
-where they do not, DeepSeek V4.1 Flash is the free one and
+where they do not, DeepSeek V4.1 Flash is the free one in most, and
 [the docs](https://clixad.io/docs/models/#countries) name the countries. Keep the CLI up to date (`/update`): the current version has a higher
 free limit than older ones.
 
