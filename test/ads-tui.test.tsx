@@ -335,7 +335,9 @@ describe("the question when the REPL opens", () => {
 
   it("tells an older account that declines until when its free use stays", async () => {
     const term = fakeTerminal(40, 120);
-    const until = Date.UTC(2027, 0, 31);
+    // A day ahead of whenever this runs: a day that passed is no transition any more.
+    const until = Date.now() + 32 * 24 * 60 * 60 * 1000;
+    const day = new Date(until).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
     const { c } = client({ start: { freeUse: { required: true, allowed: true, transitionUntil: until, ask: true } } });
     const { stdin } = mount(term, {
       client: c,
@@ -344,7 +346,7 @@ describe("the question when the REPL opens", () => {
     await settle(200);
     stdin.send("2");
     await settle(150);
-    expect(screen(term)).toContain("stays exactly as it is until 31 January 2027");
+    expect(screen(term)).toContain(`stays exactly as it is until ${day}`);
   });
 
   it("is put before the rule starts with the day first, can be put aside, and sends the version it showed (2026-12-13)", async () => {
