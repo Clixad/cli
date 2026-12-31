@@ -2,8 +2,9 @@
 
 A terminal coding agent that routes model calls through the Clixad metering gateway. No
 subscription: one free limit, plus credits. DeepSeek V4.1 Flash, Claude Haiku 5.5 and Gemini 3.5
-Flash-Lite are free every day up to a daily limit, which resets at 00:00 UTC; on a busy day one of
-them can run out of free use before the limit does, and `/model` then shows none left on it. Our own
+Flash-Lite are free every day up to a daily limit, which resets at 00:00 UTC. Which models
+are free can change: when yours stops being free, Clixad goes on free with another free model and says
+so, and picking yours again with `/model` stays on it with credits. Our own
 surveys and the daily login streak raise the limit, each for that day and the next. You earn credits
 on the offer walls or buy them. They work on every model and do not expire. Free models use the free
 limit first, then credits. Keep the CLI up to date (`/update`): the current version has a higher

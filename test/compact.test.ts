@@ -218,7 +218,9 @@ describe("a single long turn over the budget", () => {
     // The last read kept as it was, straight after the summary: a cut inside
     // a turn carries on with the model's own step, without an acknowledgement.
     expect(res!.messages[0]).toEqual(messages[0]);
-    expect(res!.messages[1]!.content).toBe(`${SUMMARY_LEAD}summary 2: the parser was read, nothing changed yet.`);
+    const kept = String(res!.messages[1]!.content);
+    expect(kept.startsWith(`${SUMMARY_LEAD}summary 2: the parser was read, nothing changed yet.\n\nKept word for word`)).toBe(true);
+    expect(kept).toContain(JSON.stringify(messages[1]!.content));
     expect(res!.messages.slice(2)).toEqual(messages.slice(-2));
   });
 

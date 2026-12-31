@@ -15,6 +15,9 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Box, Static, Text, useApp, useInput, usePaste, useStdout } from "ink";
 import {
   AuthError,
+  FREE_USE_ENDED,
+  parseFreeSwitch,
+  type FreeSwitch,
   LimitRefusalError,
   MaintenanceError,
   PaywallError,
@@ -47,6 +50,7 @@ import {
   type PremiumAccess,
   type Spendable,
   type StreakInfo,
+  type ChangeNoticeInfo,
   type TermsNoticeInfo,
   type WalletInfo,
 } from "../client.ts";
@@ -70,7 +74,7 @@ import { loadMcpConfig, McpHub, type McpPendingServer, type McpStatus } from "..
 import { TodoList } from "../todos.ts";
 import { shells } from "../shells.ts";
 import { gatewayName, saveConfig, saveEffort, type CliConfig } from "../config.ts";
-import { CREDIT_MODEL_NOTICE_ID, creditModelNotice, withNoticeSeen } from "../announcements.ts";
+import { changeToSay, CREDIT_MODEL_NOTICE_ID, creditModelNotice, withNoticeSeen } from "../announcements.ts";
 import {
   AD_CONSENT_AFTER,
   AD_CONSENT_CHOICES,
@@ -115,6 +119,7 @@ import { homedir } from "node:os";
 import { expandMentions, MAX_MENTION_CHARS } from "../mentions.ts";
 import { mentionRoom } from "../room.ts";
 import {
+  COMPACT_KEPT,
   compact,
   compactionHelps,
   conversationTokens,
@@ -135,7 +140,10 @@ import {
   taskVerdict,
 } from "../estimate.ts";
 import {
+  afterFreeCall,
+  freeEndedOn,
   freeHelpLine,
+  freeLeftOn,
   freeOnSurface,
   freeTierNotice,
   freeTierStart,
@@ -601,6 +609,8 @@ export interface AppProps {
   notices?: string[] | undefined;
   /** Coming terms this account has not been told about, drawn once and reported. */
   termsNotice?: TermsNoticeInfo | undefined;
+  /** A change to say once per install, in the gateway's words. */
+  changeNotice?: ChangeNoticeInfo | undefined;
   wallet?: WalletInfo | undefined;
   /**
    * Today's login streak, already claimed by `main.ts` before the wallet was
@@ -782,6 +792,7 @@ export function App({
   initialTask,
   notices,
   termsNotice,
+  changeNotice,
   sponsorDirect,
   sponsorImpression,
   initHint,
@@ -996,13 +1007,8 @@ export function App({
     directSaidRef.current = true;
     push({ kind: "notice", tone: "warn", text: `  ${directStartLine(directRef.current)}` });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const switchModel = useCallback((id: string) => {
-    // Picking one of Clixad's models is going back to Clixad.
-    if (directRef.current) {
-      const was = directRef.current;
-      setDirect(null);
-      push({ kind: "notice", text: `  back on Clixad (was ${was.label})` });
-    }
+  /** Use `id` from the next request on. Nothing is saved. */
+  const adoptModel = useCallback((id: string) => {
     modelRef.current = id;
     setModel(id);
     // Auto mode belongs to the models it is offered on. Leaving it on across a
@@ -1013,10 +1019,40 @@ export function App({
       setMode("normal");
       push({ kind: "notice", tone: "warn", text: `  ${autoModeUnavailable(catalogRef.current, id)} · mode → ${MODE_LABEL.normal}` });
     }
+  }, []);
+  const switchModel = useCallback((id: string) => {
+    // Picking one of Clixad's models is going back to Clixad.
+    if (directRef.current) {
+      const was = directRef.current;
+      setDirect(null);
+      push({ kind: "notice", text: `  back on Clixad (was ${was.label})` });
+    }
+    adoptModel(id);
     // Kept with the account too, so the browser's chat starts on it. Not
     // awaited, and it never throws: config.json has it whatever the gateway says.
     void client.saveSettings?.({ model: id });
-  }, [client, setDirect]);
+  }, [adoptModel, client, setDirect]);
+  /**
+   * Free use of the model has ended and the gateway goes on free with another
+   * one (`FreeSwitch`): said, and followed for this session. One that does not
+   * come back is replaced as the saved default too, like a retired model.
+   */
+  const followFreeSwitch = useCallback((s: FreeSwitch) => {
+    if (modelRef.current !== s.from || directRef.current) return;
+    adoptModel(s.to);
+    if (s.forGood && config.model === s.from) {
+      config.model = s.to;
+      saveConfig(config);
+      void client.saveSettings?.({ model: s.to });
+    }
+    push({ kind: "notice", tone: "warn", text: s.message.split("\n").map((l) => `  ${l}`).join("\n") });
+  }, [adoptModel, client, config]);
+  useEffect(() => {
+    client.onFreeSwitch = followFreeSwitch;
+    return () => {
+      client.onFreeSwitch = undefined;
+    };
+  }, [client, followFreeSwitch]);
   const [hist, setHist] = useState<string[]>(() => loadHistory());
   const [histIdx, setHistIdx] = useState(-1);
   const [sel, setSel] = useState(0);
@@ -1718,6 +1754,11 @@ export function App({
     const announce = creditModelNotice(config, streak, Boolean(newAccount));
     if (announce.text) push({ kind: "notice", tone: "good", text: `  ${announce.text}` });
     if (announce.markSeen) saveConfig(withNoticeSeen(config, CREDIT_MODEL_NOTICE_ID));
+    const change = changeToSay(config, changeNotice, Boolean(newAccount));
+    if (change && changeNotice) {
+      push({ kind: "notice", tone: "warn", text: `  ${change}` });
+      saveConfig(withNoticeSeen(config, changeNotice.id));
+    }
     // Coming terms, once per account: the thirty days they wait start here.
     if (termsNotice) {
       push({ kind: "notice", tone: "warn", text: `  ${termsNotice.title}. ${termsNotice.text}\n  ${termsNotice.url}` });
@@ -2033,6 +2074,15 @@ export function App({
   // cannot be drawn (the line off, a terminal too narrow), whatever was read.
   const adShownNow = adSurfaceRef.current();
   const freeTier = freeOnSurface(freeTierRead, adShownNow);
+  // The wallet names the free model that takes over before anything is sent, so
+  // the status line and the cost preview are about the model that will answer.
+  // Not during a turn, whose next answer says it.
+  const pendingSwitch = parseFreeSwitch(freeTier?.ad_needed ? undefined : freeTier?.free_switches?.[model]);
+  const switchKey = pendingSwitch && !busy && !client.staysOn?.(model) ? `${pendingSwitch.from} ${pendingSwitch.to}` : "";
+  useEffect(() => {
+    if (switchKey && pendingSwitch) followFreeSwitch(pendingSwitch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key names the switch
+  }, [switchKey, followFreeSwitch]);
   // Figures read where no ad could be drawn are zeros the gateway sent; once
   // it can be (a wider terminal), they are read again rather than left at 0.
   const readWithoutAd = Boolean(freeTierRead?.ad_needed);
@@ -2609,7 +2659,8 @@ export function App({
             kind: "notice",
             text:
               `  ${where}: ~${Math.round(event.before / 1000)}k → ~${Math.round(event.after / 1000)}k tokens ` +
-              `(${compactionCost(event.creditsCharged, event.creditsWaived)})`,
+              `(${compactionCost(event.creditsCharged, event.creditsWaived)})\n` +
+              `  The older part is now a summary; ${COMPACT_KEPT}.`,
           });
           return;
         }
@@ -2641,8 +2692,17 @@ export function App({
           setSpent((s) => s + event.creditsCharged);
           if (event.free) {
             setFreeTier((f) =>
-              f ? { ...f, credits_left: event.freeCreditsLeft ?? f.credits_left } : f,
+              f
+                ? afterFreeCall(f, modelRef.current, {
+                    ...(event.freeCreditsLeft !== undefined ? { left: event.freeCreditsLeft } : {}),
+                    waived: event.creditsWaived ?? 0,
+                  })
+                : f,
             );
+          } else if (event.creditsCharged > 0) {
+            // Charged on a model marked free: its free use has ended for the
+            // day, whatever the account has left for the others.
+            setFreeTier((f) => (f ? freeEndedOn(f, modelRef.current) : f));
           }
           return;
         case "search":
@@ -2955,11 +3015,14 @@ export function App({
           // Only for a model that *is* free. On a premium model nothing changed
           // and there is nothing to announce.
           let spentNotice = false;
+          const freeLeftBefore = freeLeftOn(freeTier, model);
           if (
             freeTier?.models.includes(model) &&
             result.creditsWaived === 0 &&
             result.creditsCharged > 0 &&
-            (result.freeCreditsLeft ?? freeTier.credits_left) === 0 &&
+            // Counted from before this turn, so said where the free use ended and
+            // the gateway did not say so itself (`FREE_USE_ENDED`).
+            freeLeftBefore > 0 &&
             !freeSpentNoticeRef.current
           ) {
             freeSpentNoticeRef.current = true;
@@ -2968,9 +3031,9 @@ export function App({
               kind: "notice",
               tone: "warn",
               text:
-                "  Today's free turns are used up. This one cost " +
+                `  Today's free turns on ${model} are used up. This one cost ` +
                 `${result.creditsCharged.toLocaleString("en-US")} credits.\n` +
-                "  The free allowance resets at midnight UTC. /earn tops up before then.",
+                "  Free use starts again at 00:00 UTC. /model shows what is still free, and /earn tops up.",
             });
           }
           // Said once per session when a paid turn empties the balance, because
@@ -3102,6 +3165,13 @@ export function App({
         if ((err instanceof LimitRefusalError || err instanceof PremiumLockedError) && err.spendable) {
           balanceSeqRef.current++;
           takeSpendable(err.spendable.figures, err.spendable.balance);
+        }
+        // The notice before the day's first charge on a free model: the status
+        // line stops saying free with it, and the notice is not said twice.
+        if (err instanceof LimitRefusalError && err.type === FREE_USE_ENDED) {
+          freeSpentNoticeRef.current = true;
+          const on = modelRef.current;
+          setFreeTier((f) => (f ? freeEndedOn(f, on) : f));
         }
         if (err instanceof PremiumLockedError) {
           // Not the paywall: the wallet may be full of bonus credits, and they
@@ -4061,7 +4131,7 @@ export function App({
             setMessages(res.messages.slice(1));
             push({
               kind: "notice",
-              text: `  compacted: ~${Math.round(res.before / 1000)}k → ~${Math.round(res.after / 1000)}k tokens (${compactionCost(res.creditsCharged, waived)})`,
+              text: `  compacted: ~${Math.round(res.before / 1000)}k → ~${Math.round(res.after / 1000)}k tokens (${compactionCost(res.creditsCharged, waived)})\n  The older part is now a summary; ${COMPACT_KEPT}.`,
             });
           });
           return;
@@ -4200,6 +4270,8 @@ export function App({
               onPick: (choice) => {
                 config.model = choice.value;
                 saveConfig(config);
+                // Picked by hand: also where it costs credits now.
+                client.stayOn?.(choice.value);
                 switchModel(choice.value);
                 push({ kind: "notice", text: `  model → ${choice.value}` });
                 // Picked although it is marked locked: said now, rather than
@@ -6013,8 +6085,15 @@ export function App({
   // The free figure counts only while it pays for the next call (2026-12-07):
   // a smaller one is what the gateway refuses that call free past, so the
   // status line shows none and the cost preview counts none.
-  const freeFits = freeTier ? freeCallFits(info, freeTier, conversationUsed + schemaTokens + estimateTokens(typed)) : false;
-  const freeCounted = freeTier && !freeFits ? { ...freeTier, credits_left: 0 } : freeTier;
+  // It is the figure for this model: another one may still be free when this
+  // one is not any more (`freeLeftOn`).
+  const freeHere = freeLeftOn(freeTier, model);
+  const freeFits = freeTier
+    ? freeCallFits(info, { ...freeTier, credits_left: freeHere }, conversationUsed + schemaTokens + estimateTokens(typed))
+    : false;
+  // Whether switching would make the task free, which is what the hint offers.
+  const freeElsewhere = Boolean(freeTier?.models.some((id) => id !== model && freeLeftOn(freeTier, id) > 0));
+  const freeCounted = freeTier ? { ...freeTier, credits_left: freeFits ? freeHere : 0 } : freeTier;
   // What a call on this model may spend right now, from figures that belong to
   // the balance on screen and to today (`spendable`), and only when the
   // catalog says which kind of model it is. Anything less certain leaves the
@@ -6073,7 +6152,7 @@ export function App({
       info.access === "premium" && !usable && spend.credits < balance
         ? `${shortCredits(spend.credits, "down")} premium`
         : undefined;
-    estimate = estimateClause(range, verdict, spend.freeLeft === undefined && (freeTier?.credits_left ?? 0) > 0, {
+    estimate = estimateClause(range, verdict, spend.freeLeft === undefined && freeElsewhere, {
       floor: raised,
       ...(against ? { against } : {}),
     });
@@ -6111,7 +6190,7 @@ export function App({
         // Nor a figure too small to pay for the next call: "free 180" over a
         // turn the gateway refuses reads as a promise broken.
         ...(freeTier?.models.includes(model) && !freeTier.ad_needed && freeFits && !direct
-          ? { freeLeft: freeTier.credits_left }
+          ? { freeLeft: freeHere }
           : {}),
         ...(estimate && !direct ? { estimate: estimate.variants } : {}),
       },

@@ -55,6 +55,18 @@ const settings = (over: Partial<ReturnType<typeof parseAccountSettings> & object
 });
 
 describe("syncing preferences when the REPL opens", () => {
+  it("starts where an account made in the browser started, unless a model was picked here", async () => {
+    write({});
+    const { config, prefs } = await load();
+    const c = config.loadConfig();
+    await prefs.syncPreferences({ saveSettings: async () => null }, c, settings({ startModel: "claude-haiku-5.5" }));
+    expect(c.model).toBe("claude-haiku-5.5");
+    write({ model: "gpt-6-luna" });
+    const picked = config.loadConfig();
+    await prefs.syncPreferences({ saveSettings: async () => null }, picked, settings({ startModel: "claude-haiku-5.5" }));
+    expect(picked.model).toBe("gpt-6-luna");
+  });
+
   it("takes the account's model and efforts over the local ones", async () => {
     write({ model: "gpt-5-nano", effort: { "kimi-k3": "low" } });
     const { config, prefs } = await load();

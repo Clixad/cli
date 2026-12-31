@@ -53,6 +53,42 @@ export function freeOnSurface(free: FreeTier | undefined, adShown: boolean): Fre
   };
 }
 
+/**
+ * What is left of the free limit on one model. The account's own figure
+ * (`credits_left`) is not it: a model's free use can have ended while the
+ * account still has plenty for the others, and a status line that read "free
+ * 299,000" over a model that costs credits was wrong for the rest of the day. A gateway that sends no figure per model still
+ * sends the turns, and none left means none.
+ */
+export type FreeFigures = Pick<FreeTier, "models" | "credits_left"> & Partial<Pick<FreeTier, "turns_left" | "model_credits_left">>;
+
+export function freeLeftOn(free: FreeFigures | undefined, model: string): number {
+  if (!free || !free.models.includes(model)) return 0;
+  const own = free.model_credits_left?.[model];
+  if (own !== undefined) return Math.max(0, Math.min(own, free.credits_left));
+  return free.turns_left && !((free.turns_left[model] ?? 0) > 0) ? 0 : free.credits_left;
+}
+
+/** The free figures after a free call on `model`: what is left there, and what the account has left over all of them. */
+export function afterFreeCall(free: FreeTier, model: string, call: { left?: number; waived: number }): FreeTier {
+  if (!free.model_credits_left) return { ...free, credits_left: call.left ?? free.credits_left };
+  return {
+    ...free,
+    credits_left: Math.max(0, free.credits_left - call.waived),
+    model_credits_left: { ...free.model_credits_left, ...(call.left === undefined ? {} : { [model]: call.left }) },
+  };
+}
+
+/** The free figures once a call on `model` was charged, or was refused because its free use has ended: nothing left on it. */
+export function freeEndedOn(free: FreeTier, model: string): FreeTier {
+  if (!free.models.includes(model)) return free;
+  return {
+    ...free,
+    turns_left: { ...free.turns_left, [model]: 0 },
+    ...(free.model_credits_left ? { model_credits_left: { ...free.model_credits_left, [model]: 0 } } : {}),
+  };
+}
+
 /** What every surface says about the free limit where no ad is shown. */
 export const FREE_NEEDS_AD = "comes with the ad above the input box, and none is shown here";
 

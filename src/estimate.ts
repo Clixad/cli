@@ -19,6 +19,7 @@
  * into this file.
  */
 import { usd, type ModelInfo, type PremiumAccess } from "./client.ts";
+import { freeLeftOn, type FreeFigures } from "./free-tier.ts";
 
 /** What the gateway says a task looks like, from its own ledger. */
 export interface TaskShape {
@@ -236,7 +237,7 @@ export function spendOn(
     balance: number;
     figures?: { budget: number; premium: number };
     premium?: PremiumAccess;
-    free?: { models: string[]; credits_left: number };
+    free?: FreeFigures;
   },
 ): { credits: number; freeLeft?: number } {
   const balance = Math.max(0, o.balance);
@@ -246,7 +247,9 @@ export function spendOn(
       ? Math.max(0, Math.min(balance, o.premium.credits))
       : balance;
   const onFree = Boolean(model.free && o.free?.models.includes(model.id));
-  return { credits, ...(onFree ? { freeLeft: o.free!.credits_left } : {}) };
+  // What is left on this model, not for the account: its free use may have
+  // ended while the others are still free (`freeLeftOn`).
+  return { credits, ...(onFree ? { freeLeft: freeLeftOn(o.free, model.id) } : {}) };
 }
 
 /**

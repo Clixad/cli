@@ -87,6 +87,10 @@ export async function syncPreferences(
   if (settings.model && settings.model !== config.model) {
     config.model = settings.model;
     saveConfig(config);
+  } else if (!settings.model && settings.startModel && config.model === FALLBACK_MODEL) {
+    // Made in the browser and never set here: this terminal starts where the account did.
+    config.model = settings.startModel;
+    saveConfig(config);
   } else if (!settings.model && config.model && config.model !== FALLBACK_MODEL) {
     upload.model = config.model;
   }

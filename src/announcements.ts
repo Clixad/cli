@@ -7,7 +7,7 @@
  * had, and the id is stored for it all the same, so it does not appear on its
  * second start either.
  */
-import type { StreakInfo } from "./client.ts";
+import type { ChangeNoticeInfo, StreakInfo } from "./client.ts";
 import type { CliConfig } from "./config.ts";
 
 /** The free-usage change of 14 November 2026. */
@@ -36,6 +36,16 @@ export function creditModelNotice(
   if (config.seenNotices?.includes(CREDIT_MODEL_NOTICE_ID)) return { text: null, markSeen: false };
   if (!streak?.freeAllowance) return { text: null, markSeen: false };
   return { text: newAccount ? null : CREDIT_MODEL_NOTICE, markSeen: true };
+}
+
+/** A change the gateway names, once per install: not one this install has shown, and not to an account made just now. */
+export function changeToSay(
+  config: Pick<CliConfig, "seenNotices">,
+  change: ChangeNoticeInfo | null | undefined,
+  newAccount: boolean,
+): string | null {
+  if (!change || newAccount || config.seenNotices?.includes(change.id)) return null;
+  return `${change.title}. ${change.text}`;
 }
 
 /** The config with `id` added to what this install has seen. */

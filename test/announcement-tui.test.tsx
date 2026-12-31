@@ -85,6 +85,25 @@ describe("the announcement of the free-usage change", () => {
   });
 });
 
+describe("a change the gateway names", () => {
+  const change = { id: "free-limit-2027-01", title: "Your daily free limit is now 150,000 credits", text: "It was 300,000." };
+  const say = async (cfg: CliConfig, newAccount = false) => {
+    const view = render(<App client={api} config={cfg} wallet={wallet} streak={null} changeNotice={change} newAccount={newAccount} />);
+    await tick();
+    const frame = strip(view.lastFrame() ?? "").replace(/\s+/g, " ");
+    view.unmount();
+    return frame;
+  };
+
+  it("is said once per install, and not to a new account", async () => {
+    const cfg = config();
+    expect(await say(cfg)).toContain("Your daily free limit is now 150,000 credits. It was 300,000.");
+    expect(cfg.seenNotices).toContain("free-limit-2027-01");
+    expect(await say(cfg)).not.toContain("daily free limit is now");
+    expect(await say(config(), true)).not.toContain("daily free limit is now");
+  });
+});
+
 describe("coming terms", () => {
   const notice = { version: "2027-01-28", title: "New terms from 28 January 2027", text: "What changes: one thing.", url: "https://clixad.io/terms-2027-01-28.html" };
 

@@ -22,6 +22,7 @@
  * meant to fix.
  */
 import type { AgentClient } from "./agent.ts";
+import { keptDetails } from "./kept.ts";
 import { messageText, type ChatMessage, type ChatTurn, type ContentPart, type Spendable } from "./client.ts";
 
 /** Rough token estimate — ~4 chars per token is close enough to decide *when*. */
@@ -155,6 +156,9 @@ export function safeCuts(messages: ChatMessage[]): number[] {
   return cuts;
 }
 
+/** What a compaction keeps word for word, as the notice about it says it. */
+export const COMPACT_KEPT = "what you wrote, the changed files and the task list are kept word for word";
+
 /** How the summary opens, so a resumed transcript can tell it from a message somebody typed. */
 export const SUMMARY_LEAD = "Summary of the earlier conversation:\n\n";
 /** The answer the summary is paired with, which a resumed transcript does not draw. */
@@ -181,13 +185,24 @@ function summaryReserve(budget: number): number {
   return Math.min(10_000, Math.max(1_000, Math.floor(budget / 6)));
 }
 
+/**
+ * The room for what is carried word for word beside the summary (`kept.ts`),
+ * by `requestTokens`.
+ */
+function keptReserve(budget: number): number {
+  return Math.min(8_000, Math.floor(budget / 10));
+}
+
 function summaryPrompt(words: number): string {
   return (
     "Summarise the conversation above for your future self, which will continue " +
     "the work without seeing it. Start with the user's latest request, in their " +
     "own words if it is short. Then cover: what the user asked for before, what was already " +
     "changed (files and the reasoning), what was learned about the codebase, and " +
-    "what is still open. Be specific about file paths, names and line numbers. If it opens with " +
+    "what is still open. Keep every rule, limit and decision the user gave, exact names, values, " +
+    "error messages and what was tried and did not work. Be specific about file paths, names and line " +
+    "numbers. What the user typed, the files changed, the last commands and the task list are carried " +
+    "beside your summary, so do not copy them out. If it opens with " +
     "a summary of earlier messages, carry what that summary says forward. " +
     `At most ${words.toLocaleString("en-US")} words. No preamble.`
   );
@@ -237,7 +252,7 @@ export function planCompaction(
   for (let i = messages.length - 1; i >= 0; i--) suffix[i] = suffix[i + 1]! + messageWeight(messages[i]!);
   const total = suffix[0]!;
   const tail = (from: number) => suffix[from]!;
-  const fixed = total - suffix[1]! + summaryReserve(budget) + messageWeight({ role: "assistant", content: SUMMARY_ACK });
+  const fixed = total - suffix[1]! + summaryReserve(budget) + keptReserve(budget) + messageWeight({ role: "assistant", content: SUMMARY_ACK });
   const preferred = Math.min(cutPoint(messages, keepTurns), keepFrom);
   const over = total > budget;
 
@@ -445,13 +460,16 @@ export async function compact(
   // the compaction was for.
   const tailMessages = messages.slice(cut);
   let final = summary ?? "";
-  const excess = requestTokens([system, ...withSummary(final, tailMessages)]) - budget;
+  // Four bytes a token, less a quarter for what JSON escaping adds a second time.
+  const details = keptDetails(messages.slice(1, cut), keptReserve(budget) * 3);
+  const excess = requestTokens([system, ...withSummary(final + details, tailMessages)]) - budget;
   if (excess > 0) {
     const lead: ChatMessage = { role: "user", content: final };
     // One token over the excess, for the rounding between this message and
     // the one the summary lead is part of.
     final = messageText(shrinkToFit([lead], Math.max(0, messageWeight(lead) - excess - 1))[0]!);
   }
+  final += details;
   const compacted: ChatMessage[] = [system, ...withSummary(final, tailMessages)];
 
   return {

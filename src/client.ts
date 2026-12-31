@@ -484,9 +484,24 @@ export interface TermsNoticeInfo {
   url: string;
 }
 
+/** A change the gateway wants said once, in its words (`announcements.ts`). */
+export interface ChangeNoticeInfo {
+  id: string;
+  title: string;
+  text: string;
+}
+
+/** What to say when the REPL opens: coming terms, and a change said once. */
+export interface StartNotices {
+  terms: TermsNoticeInfo | null;
+  change: ChangeNoticeInfo | null;
+}
+
 /** The account's preferences as `/v1/account/settings` answers them. */
 export interface AccountSettings {
   model: string | null;
+  /** The model a new account started on, while it has picked none. Null from an older gateway, and for most accounts. */
+  startModel?: string | null;
   efforts: Record<string, string>;
   name: string | null;
   instructions: string | null;
@@ -542,6 +557,7 @@ export function parseAccountSettings(body: unknown): AccountSettings | null {
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
   return {
     model: str(b.model),
+    ...(str(b.start_model) ? { startModel: str(b.start_model) } : {}),
     efforts,
     name: str(b.name),
     instructions: str(b.instructions),
@@ -738,6 +754,15 @@ export interface WalletInfo {
     daily_credits: number;
     credits_left: number;
     turns_left: Record<string, number>;
+    /**
+     * What is left of the free limit on each model, in credits. A model whose
+     * free use has ended has 0 here while the account's own limit still holds
+     * plenty for the others. Absent on an older gateway; read it with
+     * `freeLeftOn`.
+     */
+    model_credits_left?: Record<string, number>;
+    /** Models whose free use has ended, and the free one each goes on with. Read with `parseFreeSwitch`. */
+    free_switches?: Record<string, unknown>;
     /**
      * The free model worth naming, the one new accounts start on. Absent on an
      * older gateway, where the notices fall back to the model in use or the
@@ -1239,8 +1264,36 @@ async function refusal503(res: Response, what: string): Promise<Error> {
   return new Error(detail ? `${what} failed: 503 — ${detail}` : `${what} failed: 503`);
 }
 
+/**
+ * The `type` of the notice before the day's first charge on a model marked
+ * free: its free use has ended for the day, and the message says what a turn
+ * costs now and what is still free. Nothing was charged for it.
+ */
+export const FREE_USE_ENDED = "free_use_ended";
+
+/**
+ * A model whose free use has ended, and the free model the gateway goes on
+ * with (2026-12-31). The gateway decides and words it; the REPL shows the
+ * message and changes the session's model, so nobody is charged for a model
+ * they chose while it was free.
+ */
+export interface FreeSwitch {
+  from: string;
+  to: string;
+  message: string;
+  /** Free use does not come back by itself, so `to` is kept as the default too. */
+  forGood: boolean;
+}
+
+export function parseFreeSwitch(raw: unknown): FreeSwitch | undefined {
+  const s = raw as { from?: unknown; to?: unknown; message?: unknown; for_good?: unknown } | null | undefined;
+  if (typeof s?.from !== "string" || typeof s.to !== "string" || typeof s.message !== "string") return undefined;
+  if (!s.from || !s.to || s.from === s.to || !s.message) return undefined;
+  return { from: s.from, to: s.to, message: s.message, forGood: s.for_good === true };
+}
+
 /** The refusals `LimitRefusalError` stands for. */
-const LIMIT_REFUSALS = new Set(["paid_user_limit_reached", "paid_budget_spent", "paid_budget_unavailable"]);
+const LIMIT_REFUSALS = new Set(["paid_user_limit_reached", "paid_budget_spent", "paid_budget_unavailable", FREE_USE_ENDED]);
 
 /** `{ figures, balance }` when both arrived, undefined otherwise. */
 function spendableAt(raw: unknown, balance: unknown): { figures: Spendable; balance: number } | undefined {
@@ -1800,17 +1853,28 @@ export class GatewayClient {
     }
   }
 
-  /** Coming terms this account has not been told about yet. Null when there are none, or the gateway is older or away. */
-  async termsNotice(): Promise<TermsNoticeInfo | null> {
+  /** Coming terms this account has not been told about, and a change to say once. Nulls when there are none, or the gateway is older or away. */
+  async startNotices(): Promise<StartNotices> {
+    const none: StartNotices = { terms: null, change: null };
     try {
       const res = await gatewayFetch(`${this.config.gatewayUrl}/v1/account/terms-notice`, { headers: this.headers() });
-      const n = res.ok ? ((await res.json()) as { notice?: Record<string, unknown> | null }).notice : null;
-      if (!n || n.shown === true) return null;
-      const { version, title, text, url } = n;
-      if (typeof version !== "string" || typeof title !== "string" || typeof text !== "string" || typeof url !== "string") return null;
-      return { version, title, text, url };
+      if (!res.ok) return none;
+      const body = (await res.json()) as { notice?: Record<string, unknown> | null; change?: Record<string, unknown> | null };
+      const strings = <K extends string>(from: Record<string, unknown> | null | undefined, keys: readonly K[]): Record<K, string> | null => {
+        const out = {} as Record<K, string>;
+        for (const key of keys) {
+          const v = from?.[key];
+          if (typeof v !== "string") return null;
+          out[key] = safeDetail(v, 600);
+        }
+        return out;
+      };
+      return {
+        terms: body.notice?.shown === true ? null : strings(body.notice, ["version", "title", "text", "url"]),
+        change: strings(body.change, ["id", "title", "text"]),
+      };
     } catch {
-      return null;
+      return none;
     }
   }
 
@@ -2546,16 +2610,50 @@ export class GatewayClient {
     return retry;
   }
 
+  /**
+   * Shows a move to another free model (`FreeSwitch`). Set by the REPL; without
+   * it the gateway is told nothing and answers once with its message instead.
+   */
+  onFreeSwitch: ((s: FreeSwitch) => void) | undefined;
+  /** Models this session was moved off, so the rest of a running turn asks for the other one itself. */
+  private readonly moved = new Map<string, string>();
+  /** Models the person picked by hand, which are never moved off. */
+  private readonly stays = new Set<string>();
+
+  /** The person picked `model` by hand: requests for it are for it, free or not. */
+  stayOn(model: string): void {
+    this.stays.add(model);
+    this.moved.delete(model);
+  }
+
+  /** Whether the person picked `model` by hand in this session. */
+  staysOn(model: string): boolean {
+    return this.stays.has(model);
+  }
+
+  /** The gateway goes on with another free model: remembered, and shown once. */
+  private follow(raw: unknown): void {
+    const s = parseFreeSwitch(raw);
+    if (!s || this.stays.has(s.from) || this.moved.has(s.from)) return;
+    this.moved.set(s.from, s.to);
+    this.onFreeSwitch?.(s);
+  }
+
+  private switchField(model: string): { free_switch?: boolean } {
+    return this.onFreeSwitch ? { free_switch: !this.stays.has(model) } : {};
+  }
+
   /** Non-streaming chat. Kept for scripted/one-shot paths; the REPL streams. */
   async chat(
     messages: ChatMessage[],
-    model: string,
+    asked: string,
     tools?: unknown,
     signal?: AbortSignal,
     effort?: string,
   ): Promise<ChatTurn> {
+    const model = this.moved.get(asked) ?? asked;
     const res = await this.postChat(
-      { model, messages, stream: false, ...(tools ? { tools } : {}), ...(effort ? { reasoning_effort: effort } : {}) },
+      { model, messages, stream: false, ...(tools ? { tools } : {}), ...(effort ? { reasoning_effort: effort } : {}), ...this.switchField(model) },
       signal,
     );
     if (res.status === 401) throw await authFailure(res, "chat");
@@ -2571,6 +2669,7 @@ export class GatewayClient {
     const choice = data.choices[0];
     if (!choice) throw new Error("chat: no choices in response");
     const spendable = parseSpendable(data.clixad.spendable);
+    this.follow(data.clixad.free_switch);
     return {
       message: choice.message,
       finishReason: choice.finish_reason,
@@ -2587,7 +2686,8 @@ export class GatewayClient {
    * with a per-call `index` (OpenAI style), so
    * the agent loop can stream *and* use tools in the same request.
    */
-  async chatStream(messages: ChatMessage[], model: string, opts: ChatOptions = {}): Promise<ChatTurn> {
+  async chatStream(messages: ChatMessage[], asked: string, opts: ChatOptions = {}): Promise<ChatTurn> {
+    const model = this.moved.get(asked) ?? asked;
     const res = await this.postChat(
       {
         model,
@@ -2595,6 +2695,7 @@ export class GatewayClient {
         stream: true,
         ...(opts.tools ? { tools: opts.tools } : {}),
         ...(opts.effort ? { reasoning_effort: opts.effort } : {}),
+        ...this.switchField(model),
       },
       opts.signal,
     );
@@ -2653,7 +2754,9 @@ export class GatewayClient {
           spendableAt(json.clixad?.spendable, json.clixad?.balance),
         );
       }
-      if (json.clixad) {
+      // Its own frame ahead of the answer, with no figures in it.
+      if (json.clixad?.free_switch) this.follow(json.clixad.free_switch);
+      if (json.clixad && json.clixad.credits_charged !== undefined) {
         creditsCharged = json.clixad.credits_charged;
         balance = json.clixad.balance;
         free = freeMeta(json.clixad);
@@ -2700,6 +2803,8 @@ interface ClixadMeta {
   premium?: PremiumBody;
   /** On a paid call or a refusal: the wire form of `Spendable`, read with `parseSpendable`. */
   spendable?: unknown;
+  /** The request went on with another free model, read with `parseFreeSwitch`. */
+  free_switch?: unknown;
 }
 
 /**
