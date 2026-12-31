@@ -7,7 +7,9 @@ are free can change: when yours stops being free, Clixad goes on free with anoth
 so, and picking yours again with `/model` stays on it with credits. Our own
 surveys and the daily login streak raise the limit, each for that day and the next. You earn credits
 on the offer walls or buy them. They work on every model and do not expire. Free models use the free
-limit first, then credits. Keep the CLI up to date (`/update`): the current version has a higher
+limit first, then credits. Anthropic and Google do not offer their models in every country;
+where they do not, DeepSeek V4.1 Flash is the free one and
+[the docs](https://clixad.io/docs/models/#countries) name the countries. Keep the CLI up to date (`/update`): the current version has a higher
 free limit than older ones.
 
 The free limit is paid for by advertising. With your yes (`/ads`, asked once when the tool opens), an
@@ -68,7 +70,7 @@ before it changes anything. `shift+tab` cycles through the permission modes. Bey
   and a short list of destructive ones (`sudo`, deleting your home directory, piping a download into
   a shell, reading your SSH keys) is refused outright. Anything else is checked first by one short
   call to the model you are using, billed like any other call, and if that check cannot run you are
-  asked instead. It is offered on every model except GPT-5 Nano, GPT-6 Luna and GLM 5.3 Flash.
+  asked instead. It is offered on every model except GLM 5.3 Flash.
 
 - **Reads the web:** searches for current documentation and error messages, and fetches a page,
   JSON endpoint or PDF to read it.
